@@ -23,6 +23,7 @@ type GrpcLogEntry struct {
 	Method   string          `json:"method"`
 	Request  json.RawMessage `json:"request,omitempty"`
 	Response json.RawMessage `json:"response,omitempty"`
+	Errors   []string        `json:"errors,omitempty"`
 	Progress string          `json:"progress,omitempty"`
 }
 
