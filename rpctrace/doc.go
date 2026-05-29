@@ -8,7 +8,8 @@
 // external systems, such as Read, Invoke, Create, Update, and Delete, are
 // rejected by default. The default allowlist is not a network-safety guarantee:
 // provider implementations may still validate credentials or run provider hooks
-// from Configure, Check, or Diff.
+// from Configure, Check, or Diff. Read, Invoke, and mutating RPCs require
+// explicit replay options.
 //
 // Request and response assertions use Pulumi property path syntax, applied to
 // decoded request and response JSON:
@@ -21,4 +22,9 @@
 //
 // DetailedDiffKind and DetailedDiffAbsent take a provider property path as a
 // literal detailedDiff map key, not as nested request/response path syntax.
+//
+// Trace.WriteFile writes canonical newline-delimited JSON fixtures, sanitizing
+// Pulumi secret values by default and refusing to overwrite an existing fixture
+// unless requested. Trace.Transform applies pure entry transforms over copies of
+// trace entries so a loaded trace can be reused by multiple assertions.
 package rpctrace

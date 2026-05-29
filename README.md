@@ -109,6 +109,18 @@ By default, `rpctrace` refuses to replay methods that commonly read from or
 mutate external systems, such as `Read`, `Invoke`, `Create`, `Update`, and
 `Delete`.
 
+Fixture helpers write canonical newline-delimited JSON and sanitize Pulumi
+secret values by default:
+
+```go
+trace.Transform(
+    rpctrace.ReplaceRequest("args.region", "us-west-2"),
+    rpctrace.SetRequest("args.skipCredentialsValidation", "true"),
+    rpctrace.WildcardResponse("inputs.generatedName"),
+    rpctrace.RemoveResponse("inputs.staleProviderDefault"),
+).WriteFile("testdata/replay/my-case/grpc.json", rpctrace.WriteOptions{})
+```
+
 ## Other Modules
 
 The `providers` module provides additional utilities for `pulumitest` when building providers:

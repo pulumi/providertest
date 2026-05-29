@@ -218,13 +218,13 @@ func TestOnlyMethodsReturnsIndependentTrace(t *testing.T) {
 func TestReplayAllowsOnlyDefaultNonMutatingMethods(t *testing.T) {
 	t.Parallel()
 
-	require.NoError(t, validateReplayable([]Entry{{Method: string(grpclog.Check)}}))
-	require.True(t, isReplayAllowed(string(grpclog.Check)))
-	require.True(t, isReplayAllowed(string(grpclog.Diff)))
-	require.True(t, isReplayAllowed(string(grpclog.Configure)))
-	require.True(t, isReplayAllowed(string(grpclog.CheckConfig)))
-	require.True(t, isReplayAllowed(string(grpclog.DiffConfig)))
-	require.ErrorContains(t, validateReplayable(nil), "no entries selected")
+	require.NoError(t, validateReplayable([]Entry{{Method: string(grpclog.Check)}}, replayOptions{}))
+	require.True(t, isReplayAllowed(string(grpclog.Check), replayOptions{}))
+	require.True(t, isReplayAllowed(string(grpclog.Diff), replayOptions{}))
+	require.True(t, isReplayAllowed(string(grpclog.Configure), replayOptions{}))
+	require.True(t, isReplayAllowed(string(grpclog.CheckConfig), replayOptions{}))
+	require.True(t, isReplayAllowed(string(grpclog.DiffConfig), replayOptions{}))
+	require.ErrorContains(t, validateReplayable(nil, replayOptions{}), "no entries selected")
 	for _, method := range []grpclog.Method{
 		grpclog.Read,
 		grpclog.Invoke,
@@ -239,11 +239,16 @@ func TestReplayAllowsOnlyDefaultNonMutatingMethods(t *testing.T) {
 		grpclog.GetMappings,
 		grpclog.Cancel,
 	} {
-		require.False(t, isReplayAllowed(string(method)), method)
+		require.False(t, isReplayAllowed(string(method), replayOptions{}), method)
 		require.ErrorContains(t, validateReplayable([]Entry{
 			{Method: string(grpclog.Check)},
 			{Method: string(method)},
-		}), "not allowed by default", method)
+		}, replayOptions{}), "not allowed by default", method)
+	}
+	require.NoError(t, validateReplayable([]Entry{{Method: string(grpclog.Read)}}, replayOptions{allowRead: true}))
+	require.NoError(t, validateReplayable([]Entry{{Method: string(grpclog.Invoke)}}, replayOptions{allowInvoke: true}))
+	for _, method := range []grpclog.Method{grpclog.Create, grpclog.Update, grpclog.Delete} {
+		require.NoError(t, validateReplayable([]Entry{{Method: string(method)}}, replayOptions{allowSideEffects: true}))
 	}
 }
 
