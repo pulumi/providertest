@@ -34,7 +34,7 @@ func (pt *PulumiTest) DestroyErr(t PT, opts ...optdestroy.Option) (auto.DestroyR
 		pt.ClearGrpcLog(t)
 	}
 	collector := newEventCollector()
-	destroyOpts := append(slices.Clone(opts), optdestroy.EventStreams(collector.channel()))
+	destroyOpts := append(slices.Clone(opts), appendDestroyEventStream{ch: collector.ch})
 	var result auto.DestroyResult
 	err := pt.withProviders(t, pt.currentStack, func() error {
 		var destroyErr error

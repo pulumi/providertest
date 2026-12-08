@@ -2,8 +2,8 @@ package plandiff
 
 import (
 	"cmp"
+	"maps"
 	"slices"
-	"sort"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
@@ -31,9 +31,9 @@ func TranslateStep(md apitype.StepEventMetadata, refresh bool) (*resource.Object
 	}
 
 	var hiddenPaths []resource.PropertyPath
-	if md.New != nil && len(md.New.HideDiffs) > 0 {
+	if md.New != nil {
 		hiddenPaths = md.New.HideDiffs
-	} else if md.Old != nil && len(md.Old.HideDiffs) > 0 {
+	} else if md.Old != nil {
 		hiddenPaths = md.Old.HideDiffs
 	}
 
@@ -44,14 +44,8 @@ func TranslateStep(md apitype.StepEventMetadata, refresh bool) (*resource.Object
 			return nil, nil
 		}
 
-		paths := make([]string, 0, len(md.DetailedDiff))
-		for p := range md.DetailedDiff {
-			paths = append(paths, p)
-		}
-		sort.Strings(paths)
-
 		var rootDiff resource.ValueDiff
-		for _, rawPath := range paths {
+		for _, rawPath := range slices.Sorted(maps.Keys(md.DetailedDiff)) {
 			pdiff := md.DetailedDiff[rawPath]
 			elements, err := resource.ParsePropertyPath(rawPath)
 			if err != nil {
@@ -169,28 +163,6 @@ func valueOrUnknown(v resource.PropertyValue, exists bool) resource.PropertyValu
 	return unknownPropertyValue()
 }
 
-func ensureObjectDiff(parent *resource.ValueDiff) {
-	if parent.Object == nil {
-		parent.Object = &resource.ObjectDiff{
-			Adds:    make(resource.PropertyMap),
-			Deletes: make(resource.PropertyMap),
-			Sames:   make(resource.PropertyMap),
-			Updates: make(map[resource.PropertyKey]resource.ValueDiff),
-		}
-	}
-}
-
-func ensureArrayDiff(parent *resource.ValueDiff) {
-	if parent.Array == nil {
-		parent.Array = &resource.ArrayDiff{
-			Adds:    make(map[int]resource.PropertyValue),
-			Deletes: make(map[int]resource.PropertyValue),
-			Sames:   make(map[int]resource.PropertyValue),
-			Updates: make(map[int]resource.ValueDiff),
-		}
-	}
-}
-
 func addDiff(
 	path resource.PropertyPath,
 	kind apitype.DiffKind,
@@ -207,74 +179,67 @@ func addDiff(
 
 	switch elem := element.(type) {
 	case int:
-		ensureArrayDiff(parent)
-		if len(path) == 1 {
-			switch kind {
-			case apitype.DiffAdd, apitype.DiffAddReplace:
-				parent.Array.Adds[elem] = valueOrUnknown(newVal, hasNew)
-			case apitype.DiffDelete, apitype.DiffDeleteReplace:
-				parent.Array.Deletes[elem] = valueOrUnknown(oldVal, hasOld)
-			default:
-				vd := resource.ValueDiff{Old: oldVal, New: newVal}
-				if d := oldVal.Diff(newVal); d != nil {
-					vd = *d
-				}
-				parent.Array.Updates[elem] = vd
+		if parent.Array == nil {
+			parent.Array = &resource.ArrayDiff{
+				Adds:    make(map[int]resource.PropertyValue),
+				Deletes: make(map[int]resource.PropertyValue),
+				Sames:   make(map[int]resource.PropertyValue),
+				Updates: make(map[int]resource.ValueDiff),
 			}
-			return
 		}
-
-		switch {
-		case oldVal.IsNull() && !newVal.IsNull():
-			parent.Array.Adds[elem] = newVal
-		case !oldVal.IsNull() && newVal.IsNull():
-			parent.Array.Deletes[elem] = oldVal
-		default:
-			ed := parent.Array.Updates[elem]
-			if ed.Old.IsNull() && hasOld {
-				ed.Old = oldVal
-			}
-			if ed.New.IsNull() && hasNew {
-				ed.New = newVal
-			}
-			addDiff(path[1:], kind, &ed, oldVal, newVal)
-			parent.Array.Updates[elem] = ed
-		}
-
+		addDiffEntry(parent.Array.Adds, parent.Array.Deletes, parent.Array.Updates, elem, path, kind, oldVal, newVal, hasOld, hasNew)
 	case string:
-		ensureObjectDiff(parent)
-		key := resource.PropertyKey(elem)
-		if len(path) == 1 {
-			switch kind {
-			case apitype.DiffAdd, apitype.DiffAddReplace:
-				parent.Object.Adds[key] = valueOrUnknown(newVal, hasNew)
-			case apitype.DiffDelete, apitype.DiffDeleteReplace:
-				parent.Object.Deletes[key] = valueOrUnknown(oldVal, hasOld)
-			default:
-				vd := resource.ValueDiff{Old: oldVal, New: newVal}
-				if d := oldVal.Diff(newVal); d != nil {
-					vd = *d
-				}
-				parent.Object.Updates[key] = vd
+		if parent.Object == nil {
+			parent.Object = &resource.ObjectDiff{
+				Adds:    make(resource.PropertyMap),
+				Deletes: make(resource.PropertyMap),
+				Sames:   make(resource.PropertyMap),
+				Updates: make(map[resource.PropertyKey]resource.ValueDiff),
 			}
-			return
 		}
+		addDiffEntry(parent.Object.Adds, parent.Object.Deletes, parent.Object.Updates, resource.PropertyKey(elem), path, kind, oldVal, newVal, hasOld, hasNew)
+	}
+}
 
-		switch {
-		case oldVal.IsNull() && !newVal.IsNull():
-			parent.Object.Adds[key] = newVal
-		case !oldVal.IsNull() && newVal.IsNull():
-			parent.Object.Deletes[key] = oldVal
+func addDiffEntry[K comparable](
+	adds, deletes map[K]resource.PropertyValue,
+	updates map[K]resource.ValueDiff,
+	key K,
+	path resource.PropertyPath,
+	kind apitype.DiffKind,
+	oldVal, newVal resource.PropertyValue,
+	hasOld, hasNew bool,
+) {
+	if len(path) == 1 {
+		switch kind {
+		case apitype.DiffAdd, apitype.DiffAddReplace:
+			adds[key] = valueOrUnknown(newVal, hasNew)
+		case apitype.DiffDelete, apitype.DiffDeleteReplace:
+			deletes[key] = valueOrUnknown(oldVal, hasOld)
 		default:
-			ed := parent.Object.Updates[key]
-			if ed.Old.IsNull() && hasOld {
-				ed.Old = oldVal
+			vd := resource.ValueDiff{Old: oldVal, New: newVal}
+			if d := oldVal.Diff(newVal); d != nil {
+				vd = *d
 			}
-			if ed.New.IsNull() && hasNew {
-				ed.New = newVal
-			}
-			addDiff(path[1:], kind, &ed, oldVal, newVal)
-			parent.Object.Updates[key] = ed
+			updates[key] = vd
 		}
+		return
+	}
+
+	switch {
+	case oldVal.IsNull() && !newVal.IsNull():
+		adds[key] = newVal
+	case !oldVal.IsNull() && newVal.IsNull():
+		deletes[key] = oldVal
+	default:
+		ed := updates[key]
+		if ed.Old.IsNull() && hasOld {
+			ed.Old = oldVal
+		}
+		if ed.New.IsNull() && hasNew {
+			ed.New = newVal
+		}
+		addDiff(path[1:], kind, &ed, oldVal, newVal)
+		updates[key] = ed
 	}
 }

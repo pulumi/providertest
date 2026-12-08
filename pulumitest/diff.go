@@ -1,11 +1,40 @@
 package pulumitest
 
 import (
+	"slices"
 	"time"
 
 	"github.com/pulumi/providertest/pulumitest/plandiff"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/events"
+	"github.com/pulumi/pulumi/sdk/v3/go/auto/optdestroy"
+	"github.com/pulumi/pulumi/sdk/v3/go/auto/optpreview"
+	"github.com/pulumi/pulumi/sdk/v3/go/auto/optrefresh"
+	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
 )
+
+type appendPreviewEventStream struct{ ch chan<- events.EngineEvent }
+
+func (o appendPreviewEventStream) ApplyOption(opts *optpreview.Options) {
+	opts.EventStreams = append(slices.Clone(opts.EventStreams), o.ch)
+}
+
+type appendUpEventStream struct{ ch chan<- events.EngineEvent }
+
+func (o appendUpEventStream) ApplyOption(opts *optup.Options) {
+	opts.EventStreams = append(slices.Clone(opts.EventStreams), o.ch)
+}
+
+type appendRefreshEventStream struct{ ch chan<- events.EngineEvent }
+
+func (o appendRefreshEventStream) ApplyOption(opts *optrefresh.Options) {
+	opts.EventStreams = append(slices.Clone(opts.EventStreams), o.ch)
+}
+
+type appendDestroyEventStream struct{ ch chan<- events.EngineEvent }
+
+func (o appendDestroyEventStream) ApplyOption(opts *optdestroy.Options) {
+	opts.EventStreams = append(slices.Clone(opts.EventStreams), o.ch)
+}
 
 // LastDiff returns the translated user-facing diff from the most recent
 // Preview, Up, Refresh, or Destroy operation (or PreviewProviderUpgrade).
@@ -51,10 +80,6 @@ func newEventCollector() *eventCollector {
 	}
 	go c.run()
 	return c
-}
-
-func (c *eventCollector) channel() chan<- events.EngineEvent {
-	return c.ch
 }
 
 func (c *eventCollector) run() {

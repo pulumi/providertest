@@ -3,7 +3,6 @@ package plandiff
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -57,6 +56,10 @@ func Secret() Matcher {
 
 // SecretValue matches a secret value whose inner element matches expected.
 func SecretValue(expected any) Matcher {
+	describe := "[secret (expected value redacted)]"
+	if m, ok := expected.(Matcher); ok && m.Describe() == "[computed]" {
+		describe = "[secret (computed)]"
+	}
 	return matcherFunc{
 		match: func(v resource.PropertyValue) bool {
 			if v.IsSecret() {
@@ -70,30 +73,18 @@ func SecretValue(expected any) Matcher {
 			}
 			return false
 		},
-		describe: fmt.Sprintf("secret(%s)", FormatExpected(expected)),
+		describe: describe,
 	}
 }
 
 // IsUnknown reports whether v represents a computed/unknown preview value.
 func IsUnknown(v resource.PropertyValue) bool {
-	if v.IsComputed() {
-		return true
-	}
-	if v.IsOutput() && !v.OutputValue().Known {
-		return true
-	}
-	return false
+	return v.IsComputed() || (v.IsOutput() && !v.OutputValue().Known)
 }
 
 // IsSecret reports whether v is a secret value.
 func IsSecret(v resource.PropertyValue) bool {
-	if v.IsSecret() {
-		return true
-	}
-	if v.IsOutput() && v.OutputValue().Secret {
-		return true
-	}
-	return false
+	return v.IsSecret() || (v.IsOutput() && v.OutputValue().Secret)
 }
 
 // MatchesValue compares an actual PropertyValue against an expected Go value,
@@ -172,147 +163,63 @@ func decodePropertyMap(m map[string]any) resource.PropertyMap {
 }
 
 func decodePropertyValue(v any) resource.PropertyValue {
+	return resource.NewPropertyValueRepl(v, nil, decodeWireValue)
+}
+
+func decodeWireValue(v any) (resource.PropertyValue, bool) {
+	if pv, ok := decodeJSONNumber(v); ok {
+		return pv, true
+	}
 	switch val := v.(type) {
-	case nil:
-		return resource.NewNullProperty()
-	case bool:
-		return resource.NewBoolProperty(val)
-	case float64:
-		return resource.NewNumberProperty(val)
-	case float32:
-		return resource.NewNumberProperty(float64(val))
-	case int:
-		return resource.NewNumberProperty(float64(val))
-	case int64:
-		return resource.NewNumberProperty(float64(val))
-	case uint:
-		return resource.NewNumberProperty(float64(val))
-	case uint64:
-		return resource.NewNumberProperty(float64(val))
-	case json.Number:
-		if f, err := val.Float64(); err == nil {
-			return resource.NewNumberProperty(f)
-		}
-		return resource.NewStringProperty(val.String())
 	case string:
 		if val == plugin.UnknownStringValue {
-			return unknownPropertyValue()
+			return unknownPropertyValue(), true
 		}
-		return resource.NewStringProperty(val)
-	case []any:
-		elems := make([]resource.PropertyValue, len(val))
-		for i, elem := range val {
-			elems[i] = decodePropertyValue(elem)
-		}
-		return resource.NewArrayProperty(elems)
 	case map[string]any:
 		if sigVal, ok := val[sig.Key].(string); ok {
 			switch sigVal {
 			case sig.Secret:
 				if plaintext, ok := val["plaintext"].(string); ok {
-					return resource.MakeSecret(resource.NewStringProperty(plaintext))
+					return resource.MakeSecret(decodeSecretPlaintext(plaintext)), true
 				}
 				if inner, hasVal := val["value"]; hasVal {
-					return resource.MakeSecret(decodePropertyValue(inner))
+					return resource.MakeSecret(decodePropertyValue(inner)), true
 				}
-				return resource.MakeSecret(resource.NewStringProperty("[secret]"))
+				return resource.MakeSecret(resource.NewStringProperty("[secret]")), true
 			case sig.OutputValue:
 				isSecret, _ := val["secret"].(bool)
-				var elem resource.PropertyValue
+				elem := unknownPropertyValue()
 				if inner, hasVal := val["value"]; hasVal {
 					elem = decodePropertyValue(inner)
-				} else {
-					elem = unknownPropertyValue()
 				}
 				if isSecret {
-					return resource.MakeSecret(elem)
+					return resource.MakeSecret(elem), true
 				}
-				return elem
-			default:
-				return resource.NewObjectProperty(decodePropertyMap(val))
+				return elem, true
 			}
 		}
-		return resource.NewObjectProperty(decodePropertyMap(val))
-	default:
-		return resource.NewPropertyValue(val)
 	}
+	return resource.PropertyValue{}, false
+}
+
+func decodeSecretPlaintext(plaintext string) resource.PropertyValue {
+	var decoded any
+	if err := json.Unmarshal([]byte(plaintext), &decoded); err == nil {
+		return decodePropertyValue(decoded)
+	}
+	return resource.NewStringProperty(plaintext)
+}
+
+func decodeJSONNumber(v any) (resource.PropertyValue, bool) {
+	if n, ok := v.(json.Number); ok {
+		if f, err := n.Float64(); err == nil {
+			return resource.NewNumberProperty(f), true
+		}
+		return resource.NewStringProperty(n.String()), true
+	}
+	return resource.PropertyValue{}, false
 }
 
 func goValueToPropertyValue(v any) resource.PropertyValue {
-	switch val := v.(type) {
-	case nil:
-		return resource.NewNullProperty()
-	case resource.PropertyValue:
-		return val
-	case bool:
-		return resource.NewBoolProperty(val)
-	case string:
-		return resource.NewStringProperty(val)
-	case float64:
-		return resource.NewNumberProperty(val)
-	case float32:
-		return resource.NewNumberProperty(float64(val))
-	case int:
-		return resource.NewNumberProperty(float64(val))
-	case int8:
-		return resource.NewNumberProperty(float64(val))
-	case int16:
-		return resource.NewNumberProperty(float64(val))
-	case int32:
-		return resource.NewNumberProperty(float64(val))
-	case int64:
-		return resource.NewNumberProperty(float64(val))
-	case uint:
-		return resource.NewNumberProperty(float64(val))
-	case uint8:
-		return resource.NewNumberProperty(float64(val))
-	case uint16:
-		return resource.NewNumberProperty(float64(val))
-	case uint32:
-		return resource.NewNumberProperty(float64(val))
-	case uint64:
-		return resource.NewNumberProperty(float64(val))
-	case json.Number:
-		if f, err := val.Float64(); err == nil {
-			return resource.NewNumberProperty(f)
-		}
-		return resource.NewStringProperty(val.String())
-	case []string:
-		elems := make([]resource.PropertyValue, len(val))
-		for i, s := range val {
-			elems[i] = resource.NewStringProperty(s)
-		}
-		return resource.NewArrayProperty(elems)
-	case []resource.PropertyValue:
-		elems := make([]resource.PropertyValue, len(val))
-		copy(elems, val)
-		return resource.NewArrayProperty(elems)
-	case []any:
-		elems := make([]resource.PropertyValue, len(val))
-		for i, elem := range val {
-			elems[i] = goValueToPropertyValue(elem)
-		}
-		return resource.NewArrayProperty(elems)
-	case map[string]string:
-		keys := make([]string, 0, len(val))
-		for k := range val {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		pm := make(resource.PropertyMap, len(val))
-		for _, k := range keys {
-			pm[resource.PropertyKey(k)] = resource.NewStringProperty(val[k])
-		}
-		return resource.NewObjectProperty(pm)
-	case map[string]any:
-		pm := make(resource.PropertyMap, len(val))
-		for k, elem := range val {
-			pm[resource.PropertyKey(k)] = goValueToPropertyValue(elem)
-		}
-		return resource.NewObjectProperty(pm)
-	case resource.PropertyMap:
-		return resource.NewObjectProperty(val)
-	default:
-		return resource.NewPropertyValue(val)
-	}
+	return resource.NewPropertyValueRepl(v, nil, decodeJSONNumber)
 }

@@ -2,8 +2,8 @@ package assertdiff
 
 import (
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/pulumi/providertest/pulumitest/plandiff"
@@ -39,6 +39,9 @@ func requireDiff(t TestingT, diff *plandiff.PlanDiff) {
 	if diff == nil {
 		t.Fatalf("no diff recorded (did you run Preview, Up, Refresh, or Destroy first?)")
 	}
+	if err := diff.Err(); err != nil {
+		t.Fatalf("event stream for %s diff had errors (diff may be incomplete): %v", diff.Operation, err)
+	}
 }
 
 func requireResource(t TestingT, diff *plandiff.PlanDiff, nameOrURN string) *plandiff.ResourceDiff {
@@ -56,21 +59,12 @@ func HasNoChanges(t TestingT, diff *plandiff.PlanDiff) {
 	t.Helper()
 	requireDiff(t, diff)
 
-	var changed []*plandiff.ResourceDiff
-	for _, r := range diff.AllResources() {
-		if r.HasChanges() || r.HasPropertyDiffs() {
-			changed = append(changed, r)
-		}
+	isChanged := func(r *plandiff.ResourceDiff) bool {
+		return r.HasChanges() || r.HasPropertyDiffs()
 	}
-	if diff.Operation != plandiff.OpRefresh || len(diff.Steps) > 0 {
-		for _, r := range diff.RefreshSteps {
-			if r.HasChanges() || r.HasPropertyDiffs() {
-				changed = append(changed, r)
-			}
-		}
-	}
-
-	if len(changed) > 0 {
+	hasChanges := slices.ContainsFunc(diff.AllResources(), isChanged) ||
+		(diff.Operation != plandiff.OpRefresh && slices.ContainsFunc(diff.RefreshSteps, isChanged))
+	if hasChanges {
 		t.Errorf("expected no changes in %s diff:\n%s", diff.Operation, diff.String())
 	}
 }
@@ -80,13 +74,7 @@ func HasNoDeletes(t TestingT, diff *plandiff.PlanDiff) {
 	t.Helper()
 	requireDiff(t, diff)
 
-	var deleted []*plandiff.ResourceDiff
-	for _, r := range diff.AllResources() {
-		if slices.Contains(deleteOps, r.Op) {
-			deleted = append(deleted, r)
-		}
-	}
-	if len(deleted) > 0 {
+	if slices.ContainsFunc(diff.AllResources(), func(r *plandiff.ResourceDiff) bool { return slices.Contains(deleteOps, r.Op) }) {
 		t.Errorf("expected no deletes in %s diff:\n%s", diff.Operation, diff.String())
 	}
 }
@@ -96,13 +84,7 @@ func HasNoReplacements(t TestingT, diff *plandiff.PlanDiff) {
 	t.Helper()
 	requireDiff(t, diff)
 
-	var replaced []*plandiff.ResourceDiff
-	for _, r := range diff.AllResources() {
-		if slices.Contains(replaceOps, r.Op) {
-			replaced = append(replaced, r)
-		}
-	}
-	if len(replaced) > 0 {
+	if slices.ContainsFunc(diff.AllResources(), func(r *plandiff.ResourceDiff) bool { return slices.Contains(replaceOps, r.Op) }) {
 		t.Errorf("expected no replacements in %s diff:\n%s", diff.Operation, diff.String())
 	}
 }
@@ -135,17 +117,31 @@ func PropertyUnchanged(t TestingT, diff *plandiff.PlanDiff, nameOrURN, path stri
 	}
 }
 
-// HasPropertyAdd asserts that the property at path was added with a value matching wantNew.
-func HasPropertyAdd(t TestingT, diff *plandiff.PlanDiff, nameOrURN, path string, wantNew any) {
+func requirePropertyChange(
+	t TestingT,
+	diff *plandiff.PlanDiff,
+	nameOrURN, path string,
+	wantKind plandiff.PropertyChangeKind,
+) (*plandiff.ResourceDiff, plandiff.PropertyChange, bool) {
 	t.Helper()
 	r := requireResource(t, diff, nameOrURN)
 	c, found := r.LookupProperty(path)
 	if !found {
-		t.Errorf("expected property %q to be added on resource %q, but no diff was found:\n%s", path, nameOrURN, r.String())
-		return
+		t.Errorf("expected %s diff on property %q of resource %q, but none was found:\n%s", wantKind, path, nameOrURN, r.String())
+		return r, plandiff.PropertyChange{}, false
 	}
-	if c.Kind != plandiff.ChangeAdd {
-		t.Errorf("expected property %q on resource %q to be added, got %s:\n%s", path, nameOrURN, c.Kind, r.String())
+	if c.Kind != wantKind {
+		t.Errorf("expected %s diff on property %q of resource %q, got %s:\n%s", wantKind, path, nameOrURN, c.Kind, r.String())
+		return r, plandiff.PropertyChange{}, false
+	}
+	return r, c, true
+}
+
+// HasPropertyAdd asserts that the property at path was added with a value matching wantNew.
+func HasPropertyAdd(t TestingT, diff *plandiff.PlanDiff, nameOrURN, path string, wantNew any) {
+	t.Helper()
+	r, c, ok := requirePropertyChange(t, diff, nameOrURN, path, plandiff.ChangeAdd)
+	if !ok {
 		return
 	}
 	if !plandiff.MatchesValue(c.New, wantNew) {
@@ -157,14 +153,8 @@ func HasPropertyAdd(t TestingT, diff *plandiff.PlanDiff, nameOrURN, path string,
 // HasPropertyDelete asserts that the property at path was deleted with an old value matching wantOld.
 func HasPropertyDelete(t TestingT, diff *plandiff.PlanDiff, nameOrURN, path string, wantOld any) {
 	t.Helper()
-	r := requireResource(t, diff, nameOrURN)
-	c, found := r.LookupProperty(path)
-	if !found {
-		t.Errorf("expected property %q to be deleted on resource %q, but no diff was found:\n%s", path, nameOrURN, r.String())
-		return
-	}
-	if c.Kind != plandiff.ChangeDelete {
-		t.Errorf("expected property %q on resource %q to be deleted, got %s:\n%s", path, nameOrURN, c.Kind, r.String())
+	r, c, ok := requirePropertyChange(t, diff, nameOrURN, path, plandiff.ChangeDelete)
+	if !ok {
 		return
 	}
 	if !plandiff.MatchesValue(c.Old, wantOld) {
@@ -176,14 +166,8 @@ func HasPropertyDelete(t TestingT, diff *plandiff.PlanDiff, nameOrURN, path stri
 // HasPropertyUpdate asserts that the property at path was updated from wantOld to wantNew.
 func HasPropertyUpdate(t TestingT, diff *plandiff.PlanDiff, nameOrURN, path string, wantOld, wantNew any) {
 	t.Helper()
-	r := requireResource(t, diff, nameOrURN)
-	c, found := r.LookupProperty(path)
-	if !found {
-		t.Errorf("expected property %q to be updated on resource %q, but no diff was found:\n%s", path, nameOrURN, r.String())
-		return
-	}
-	if c.Kind != plandiff.ChangeUpdate {
-		t.Errorf("expected property %q on resource %q to be updated, got %s:\n%s", path, nameOrURN, c.Kind, r.String())
+	r, c, ok := requirePropertyChange(t, diff, nameOrURN, path, plandiff.ChangeUpdate)
+	if !ok {
 		return
 	}
 	if !plandiff.MatchesValue(c.Old, wantOld) {
@@ -234,13 +218,7 @@ func HasExactPropertyDiffs(t TestingT, diff *plandiff.PlanDiff, nameOrURN string
 
 	var problems []string
 
-	expectedPaths := make([]string, 0, len(expected))
-	for p := range expected {
-		expectedPaths = append(expectedPaths, p)
-	}
-	sort.Strings(expectedPaths)
-
-	for _, p := range expectedPaths {
+	for _, p := range slices.Sorted(maps.Keys(expected)) {
 		exp := expected[p]
 		act, ok := actualByPath[p]
 		if !ok {

@@ -1,6 +1,7 @@
 package assertdiff
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/events"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/plugin"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/sig"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -55,6 +57,14 @@ func preEvent(md apitype.StepEventMetadata) events.EngineEvent {
 	}
 }
 
+func resOutputsEvent(md apitype.StepEventMetadata) events.EngineEvent {
+	return events.EngineEvent{
+		EngineEvent: apitype.EngineEvent{
+			ResOutputsEvent: &apitype.ResOutputsEvent{Metadata: md},
+		},
+	}
+}
+
 func TestAssertDiff_NoChanges(t *testing.T) {
 	t.Parallel()
 
@@ -65,6 +75,22 @@ func TestAssertDiff_NoChanges(t *testing.T) {
 		})
 		require.True(t, panicked)
 		assert.Contains(t, msg, "no diff recorded")
+	})
+
+	t.Run("event stream error fails fast", func(t *testing.T) {
+		pd := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
+			{Error: errors.New("corrupt event")},
+		})
+		for _, fn := range []func(TestingT){
+			func(tt TestingT) { HasNoChanges(tt, pd) },
+			func(tt TestingT) { HasNoDeletes(tt, pd) },
+		} {
+			spy := &spyT{}
+			msg, panicked := runFatal(func() { fn(spy) })
+			require.True(t, panicked)
+			assert.Contains(t, msg, "event stream")
+			assert.Contains(t, msg, "corrupt event")
+		}
 	})
 
 	t.Run("passes when all steps are OpSame", func(t *testing.T) {
@@ -82,10 +108,41 @@ func TestAssertDiff_NoChanges(t *testing.T) {
 		PropertyUnchanged(t, pd, "b", "tagsAll")
 	})
 
+	t.Run("no-drift refresh passes HasNoChanges", func(t *testing.T) {
+		pd := plandiff.FromEvents(plandiff.OpRefresh, []events.EngineEvent{
+			preEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpSame,
+				URN:  "urn:pulumi:dev::p::pulumi:pulumi:Stack::p-dev",
+				Type: "pulumi:pulumi:Stack",
+			}),
+			preEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::b",
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+			resOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpSame,
+				URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::b",
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+		})
+		HasNoChanges(t, pd)
+		ResourceUnchanged(t, pd, "b")
+	})
+
 	t.Run("fails when refresh step has changes", func(t *testing.T) {
 		pd := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
 			preEvent(apitype.StepEventMetadata{
 				Op:   apitype.OpRefresh,
+				URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::b",
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+			resOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpUpdate,
 				URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::b",
 				Type: "aws:s3/bucket:Bucket",
 				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
@@ -244,4 +301,33 @@ func TestAssertDiff_ReplaceKeysAndDeletes(t *testing.T) {
 	HasReplaceKeys(spyKey, pd, "myBucket", "bucket", "region")
 	require.Len(t, spyKey.errors, 1)
 	assert.True(t, strings.Contains(spyKey.errors[0], "missing [region]"))
+}
+
+func TestAssertDiff_SecretFailureRedactsExpectedValue(t *testing.T) {
+	t.Parallel()
+
+	pd := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
+		preEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpUpdate,
+			URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::b",
+			Type: "aws:s3/bucket:Bucket",
+			Old: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"secret": map[string]any{sig.Key: sig.Secret, "plaintext": `"actual-old"`},
+				},
+			},
+			New: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"secret": map[string]any{sig.Key: sig.Secret, "plaintext": `"actual-new"`},
+				},
+			},
+		}),
+	})
+
+	spy := &spyT{}
+	HasPropertyUpdate(spy, pd, "b", "secret", plandiff.SecretValue("actual-old"), plandiff.SecretValue("super-secret-token"))
+	require.Len(t, spy.errors, 1)
+	assert.NotContains(t, spy.errors[0], "super-secret-token")
+	assert.NotContains(t, spy.errors[0], "actual-new")
+	assert.Contains(t, spy.errors[0], "[secret (expected value redacted)]")
 }

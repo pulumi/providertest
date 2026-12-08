@@ -2,6 +2,8 @@ package plandiff
 
 import (
 	"encoding/json"
+	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -267,6 +269,34 @@ func TestTranslateStep_HideDiffsWithoutDetailedDiff(t *testing.T) {
 	assert.NotContains(t, diff.Updates, resource.PropertyKey("secretField"))
 }
 
+func TestTranslateStep_HideDiffsClearedInNewState(t *testing.T) {
+	t.Parallel()
+
+	md := apitype.StepEventMetadata{
+		Op:   apitype.OpUpdate,
+		URN:  makeURN("aws:s3/bucket:Bucket", "b"),
+		Type: "aws:s3/bucket:Bucket",
+		Old: &apitype.StepEventStateMetadata{
+			Inputs:    map[string]any{"secretField": "x"},
+			HideDiffs: []resource.PropertyPath{{"secretField"}},
+		},
+		New: &apitype.StepEventStateMetadata{
+			Inputs:    map[string]any{"secretField": "y"},
+			HideDiffs: nil,
+		},
+		DetailedDiff: map[string]apitype.PropertyDiff{
+			"secretField": {Kind: apitype.DiffUpdate, InputDiff: true},
+		},
+	}
+
+	diff, hidden := TranslateStep(md, false)
+	require.NotNil(t, diff)
+	assert.Empty(t, hidden)
+	require.Contains(t, diff.Updates, resource.PropertyKey("secretField"))
+	assert.Equal(t, "x", diff.Updates["secretField"].Old.StringValue())
+	assert.Equal(t, "y", diff.Updates["secretField"].New.StringValue())
+}
+
 func TestDecodeWireValuesAndMatchers(t *testing.T) {
 	t.Parallel()
 
@@ -284,9 +314,29 @@ func TestDecodeWireValuesAndMatchers(t *testing.T) {
 			"value":  "hidden-value",
 			"secret": true,
 		},
-		"secretPlain": map[string]any{
+		"secretString": map[string]any{
 			sig.Key:     sig.Secret,
-			"plaintext": "s3cr3t",
+			"plaintext": `"s3cr3t"`,
+		},
+		"secretNumber": map[string]any{
+			sig.Key:     sig.Secret,
+			"plaintext": `42`,
+		},
+		"secretBool": map[string]any{
+			sig.Key:     sig.Secret,
+			"plaintext": `true`,
+		},
+		"secretArray": map[string]any{
+			sig.Key:     sig.Secret,
+			"plaintext": `[1, 2]`,
+		},
+		"secretObject": map[string]any{
+			sig.Key:     sig.Secret,
+			"plaintext": `{"k": "v"}`,
+		},
+		"secretUnknown": map[string]any{
+			sig.Key:     sig.Secret,
+			"plaintext": strconv.Quote(plugin.UnknownStringValue),
 		},
 		"secretBare": map[string]any{
 			sig.Key: sig.Secret,
@@ -299,17 +349,26 @@ func TestDecodeWireValuesAndMatchers(t *testing.T) {
 	assert.True(t, MatchesValue(m["outputKnown"], "resolved"))
 	assert.True(t, MatchesValue(m["outputSecret"], Secret()))
 	assert.True(t, MatchesValue(m["outputSecret"], SecretValue("hidden-value")))
-	assert.True(t, MatchesValue(m["secretPlain"], SecretValue("s3cr3t")))
+	assert.True(t, MatchesValue(m["secretString"], SecretValue("s3cr3t")))
+	assert.True(t, MatchesValue(m["secretNumber"], SecretValue(42)))
+	assert.True(t, MatchesValue(m["secretBool"], SecretValue(true)))
+	assert.True(t, MatchesValue(m["secretArray"], SecretValue([]any{1, 2})))
+	assert.True(t, MatchesValue(m["secretObject"], SecretValue(map[string]string{"k": "v"})))
+	assert.True(t, MatchesValue(m["secretUnknown"], SecretValue(Unknown())))
 	assert.True(t, MatchesValue(m["secretBare"], Secret()))
 	assert.True(t, MatchesValue(m["num"], 42))
 	assert.True(t, MatchesValue(m["unknownStr"], Any()))
 
-	assert.Equal(t, "[secret]", FormatValue(m["secretPlain"]))
+	assert.Equal(t, "[secret]", FormatValue(m["secretString"]))
 	assert.Equal(t, "[computed]", FormatValue(m["unknownStr"]))
-	assert.False(t, strings.Contains(FormatValue(m["secretPlain"]), "s3cr3t"))
+	assert.False(t, strings.Contains(FormatValue(m["secretString"]), "s3cr3t"))
+
+	matcher := SecretValue("super-secret-token")
+	assert.NotContains(t, matcher.Describe(), "super-secret-token")
+	assert.NotContains(t, FormatExpected(matcher), "super-secret-token")
 }
 
-func TestFromEvents_RefreshAndReplaceAndLookup(t *testing.T) {
+func TestFromEvents_ReplaceAndLookup(t *testing.T) {
 	t.Parallel()
 
 	stackURN := makeURN("pulumi:pulumi:Stack", "proj-dev")
@@ -328,14 +387,6 @@ func TestFromEvents_RefreshAndReplaceAndLookup(t *testing.T) {
 			Op:   apitype.OpSame,
 			URN:  provURN,
 			Type: "pulumi:providers:aws",
-		}),
-		// Simulate preview --refresh: refresh event followed by update event for same URN.
-		makeResourcePreEvent(apitype.StepEventMetadata{
-			Op:   apitype.OpRefresh,
-			URN:  bucketURN,
-			Type: "aws:s3/bucket:Bucket",
-			Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
-			New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "public-read"}},
 		}),
 		makeResourcePreEvent(apitype.StepEventMetadata{
 			Op:   apitype.OpUpdate,
@@ -376,7 +427,7 @@ func TestFromEvents_RefreshAndReplaceAndLookup(t *testing.T) {
 	assert.Len(t, pd.Resources(), 3)
 	assert.Len(t, pd.ProviderResources(), 1)
 	assert.Len(t, pd.AllResources(), 5)
-	assert.Len(t, pd.RefreshResources(), 1)
+	assert.Empty(t, pd.RefreshResources())
 
 	bucket, err := pd.Resource("myBucket")
 	require.NoError(t, err)
@@ -386,13 +437,6 @@ func TestFromEvents_RefreshAndReplaceAndLookup(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, ChangeAdd, cAdd.Kind)
 	assert.Equal(t, "3", cAdd.New.StringValue())
-
-	// Refresh step was preserved separately.
-	assert.Equal(t, apitype.OpRefresh, pd.RefreshResources()[0].Op)
-	refreshAcl, ok := pd.RefreshResources()[0].LookupProperty("acl")
-	require.True(t, ok)
-	assert.Equal(t, "private", refreshAcl.Old.StringValue())
-	assert.Equal(t, "public-read", refreshAcl.New.StringValue())
 
 	// Replaced resource retained OpReplace + ReplaceKeys.
 	replaced, ok := pd.ResourceByURN(dupURN1)
@@ -424,4 +468,203 @@ func TestFromEvents_RefreshAndReplaceAndLookup(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, ChangeAdd, tagEnv.Kind)
 	assert.Equal(t, "prod", tagEnv.New.StringValue())
+}
+
+func makeResOutputsEvent(md apitype.StepEventMetadata) events.EngineEvent {
+	return events.EngineEvent{
+		EngineEvent: apitype.EngineEvent{
+			ResOutputsEvent: &apitype.ResOutputsEvent{
+				Metadata: md,
+			},
+		},
+	}
+}
+
+func TestFromEvents_RefreshOutputsAndNoDrift(t *testing.T) {
+	t.Parallel()
+
+	stackURN := makeURN("pulumi:pulumi:Stack", "proj-dev")
+	bucketURN := makeURN("aws:s3/bucket:Bucket", "myBucket")
+
+	t.Run("no-drift refresh resolves OpRefresh to OpSame from ResOutputsEvent", func(t *testing.T) {
+		pd := FromEvents(OpRefresh, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpSame,
+				URN:  stackURN,
+				Type: "pulumi:pulumi:Stack",
+			}),
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+			makeResOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpSame,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+		})
+
+		require.Len(t, pd.Resources(), 1)
+		r, err := pd.Resource("myBucket")
+		require.NoError(t, err)
+		assert.Equal(t, apitype.OpSame, r.Op)
+		assert.False(t, r.HasChanges())
+		assert.False(t, r.HasPropertyDiffs())
+		assert.Equal(t, "refresh: no changes", pd.String())
+	})
+
+	t.Run("drifted refresh captures refreshed outputs from ResOutputsEvent", func(t *testing.T) {
+		pd := FromEvents(OpRefresh, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+			makeResOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpUpdate,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "public-read"}},
+			}),
+		})
+
+		r, err := pd.Resource("myBucket")
+		require.NoError(t, err)
+		assert.Equal(t, apitype.OpUpdate, r.Op)
+		c, ok := r.LookupProperty("acl")
+		require.True(t, ok)
+		assert.Equal(t, "private", c.Old.StringValue())
+		assert.Equal(t, "public-read", c.New.StringValue())
+	})
+
+	t.Run("preview --refresh keeps refresh and preview results separate", func(t *testing.T) {
+		pd := FromEvents(OpPreview, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+			makeResOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpSame,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpUpdate,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"acl": "private"}},
+				New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"acl": "authenticated-read"}},
+			}),
+			makeResOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpUpdate,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "authenticated-read"}},
+			}),
+		})
+
+		require.Len(t, pd.RefreshResources(), 1)
+		assert.Equal(t, apitype.OpSame, pd.RefreshResources()[0].Op)
+
+		r, err := pd.Resource("myBucket")
+		require.NoError(t, err)
+		assert.Equal(t, apitype.OpUpdate, r.Op)
+		c, ok := r.LookupProperty("acl")
+		require.True(t, ok)
+		assert.Equal(t, "authenticated-read", c.New.StringValue())
+	})
+}
+
+func TestFromEvents_ForcedLogicalReplaceDoesNotBackfillPhysicalDeletes(t *testing.T) {
+	t.Parallel()
+
+	bucketURN := makeURN("aws:s3/bucket:Bucket", "myBucket")
+	pd := FromEvents(OpPreview, []events.EngineEvent{
+		makeResourcePreEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpReplace,
+			URN:  bucketURN,
+			Type: "aws:s3/bucket:Bucket",
+			Old:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"bucket": "same-name", "acl": "private"}},
+			New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"bucket": "same-name", "acl": "private"}},
+		}),
+		makeResourcePreEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpCreateReplacement,
+			URN:  bucketURN,
+			Type: "aws:s3/bucket:Bucket",
+			New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"bucket": "same-name", "acl": "private"}},
+		}),
+		makeResourcePreEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpDeleteReplaced,
+			URN:  bucketURN,
+			Type: "aws:s3/bucket:Bucket",
+			Old:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"bucket": "same-name", "acl": "private"}},
+		}),
+	})
+
+	r, err := pd.Resource("myBucket")
+	require.NoError(t, err)
+	assert.Equal(t, apitype.OpReplace, r.Op)
+	assert.Empty(t, r.PropertyDiffs(), "forced replacement with unchanged inputs must not inherit OpDeleteReplaced deletions")
+}
+
+func TestFromEvents_EventErrors(t *testing.T) {
+	t.Parallel()
+
+	pd := FromEvents(OpPreview, []events.EngineEvent{
+		{Error: errors.New("decode failed")},
+	})
+	require.Error(t, pd.Err())
+	assert.Contains(t, pd.Err().Error(), "decode failed")
+	assert.NotEqual(t, "preview: no changes", pd.String())
+	assert.Contains(t, pd.String(), "decode failed")
+}
+
+func TestResourceDiff_SiblingReplaceKinds(t *testing.T) {
+	t.Parallel()
+
+	bucketURN := makeURN("aws:s3/bucket:Bucket", "myBucket")
+	pd := FromEvents(OpPreview, []events.EngineEvent{
+		makeResourcePreEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpReplace,
+			URN:  bucketURN,
+			Type: "aws:s3/bucket:Bucket",
+			Keys: []string{"settings"},
+			Old: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"settings": map[string]any{"id": "1", "label": "old"},
+				},
+			},
+			New: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"settings": map[string]any{"id": "2", "label": "new"},
+				},
+			},
+			DetailedDiff: map[string]apitype.PropertyDiff{
+				"settings.id":    {Kind: apitype.DiffUpdateReplace, InputDiff: true},
+				"settings.label": {Kind: apitype.DiffUpdate, InputDiff: true},
+			},
+		}),
+	})
+
+	r, err := pd.Resource("myBucket")
+	require.NoError(t, err)
+
+	idChange, ok := r.LookupProperty("settings.id")
+	require.True(t, ok)
+	assert.True(t, idChange.Replaces)
+
+	labelChange, ok := r.LookupProperty("settings.label")
+	require.True(t, ok)
+	assert.False(t, labelChange.Replaces, "non-replacing sibling property must not be marked Replaces via top-level md.Keys")
 }

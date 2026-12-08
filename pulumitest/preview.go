@@ -34,7 +34,7 @@ func (pt *PulumiTest) PreviewErr(t PT, opts ...optpreview.Option) (auto.PreviewR
 		pt.ClearGrpcLog(t)
 	}
 	collector := newEventCollector()
-	previewOpts := append(slices.Clone(opts), optpreview.EventStreams(collector.channel()))
+	previewOpts := append(slices.Clone(opts), appendPreviewEventStream{ch: collector.ch})
 	var result auto.PreviewResult
 	err := pt.withProviders(t, pt.currentStack, func() error {
 		var previewErr error

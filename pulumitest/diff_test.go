@@ -1,6 +1,7 @@
 package pulumitest_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,26 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func passwordProgramYAML(length int) []byte {
+	return []byte(fmt.Sprintf(`name: yaml_program
+runtime: yaml
+description: A minimal Random Pulumi YAML program.
+outputs:
+  name: ${username.id}
+resources:
+  username:
+    type: random:RandomPet
+    options:
+      version: 4.18.4
+  password:
+    type: random:RandomPassword
+    options:
+      version: 4.18.4
+    properties:
+      length: %d
+`, length))
+}
 
 func TestLastDiff(t *testing.T) {
 	t.Parallel()
@@ -42,7 +63,7 @@ func TestLastDiff(t *testing.T) {
 	assertdiff.HasNoChanges(t, pt.LastDiff())
 
 	// Adding a second resource creates only that resource and keeps username unchanged.
-	pt.UpdateSource(t, filepath.Join("testdata", "yaml_program_updated"))
+	require.NoError(t, os.WriteFile(filepath.Join(pt.WorkingDir(), "Pulumi.yaml"), passwordProgramYAML(10), 0o600))
 	pt.Preview(t, optpreview.Diff())
 	addDiff := pt.LastDiff()
 	assertdiff.HasNoDeletes(t, addDiff)
@@ -58,20 +79,7 @@ func TestLastDiff(t *testing.T) {
 	pt.Up(t)
 
 	// Updating password.length produces an exact property update diff.
-	updatedYAML := `name: yaml_program
-runtime: yaml
-description: A minimal Random Pulumi YAML program.
-outputs:
-  name: ${username.id}
-resources:
-  username:
-    type: random:RandomPet
-  password:
-    type: random:RandomPassword
-    properties:
-      length: 16
-`
-	require.NoError(t, os.WriteFile(filepath.Join(pt.WorkingDir(), "Pulumi.yaml"), []byte(updatedYAML), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(pt.WorkingDir(), "Pulumi.yaml"), passwordProgramYAML(16), 0o600))
 	pt.Preview(t, optpreview.Diff())
 	updateDiff := pt.LastDiff()
 	assertdiff.ResourceUnchanged(t, updateDiff, "username")

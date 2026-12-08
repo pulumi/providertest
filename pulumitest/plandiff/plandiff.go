@@ -1,10 +1,10 @@
 package plandiff
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/events"
@@ -100,8 +100,8 @@ func (r *ResourceDiff) PropertyDiffs() []PropertyChange {
 	}
 	var out []PropertyChange
 	r.collectObjectDiff(nil, r.Diff, &out)
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Path < out[j].Path
+	slices.SortFunc(out, func(a, b PropertyChange) int {
+		return strings.Compare(a.Path, b.Path)
 	})
 	return out
 }
@@ -111,7 +111,7 @@ func (r *ResourceDiff) collectObjectDiff(prefix resource.PropertyPath, obj *reso
 		return
 	}
 	for _, k := range obj.Adds.StableKeys() {
-		p := appendPath(prefix, string(k))
+		p := slices.Concat(prefix, resource.PropertyPath{string(k)})
 		*out = append(*out, PropertyChange{
 			Path:     p.String(),
 			Kind:     ChangeAdd,
@@ -120,7 +120,7 @@ func (r *ResourceDiff) collectObjectDiff(prefix resource.PropertyPath, obj *reso
 		})
 	}
 	for _, k := range obj.Deletes.StableKeys() {
-		p := appendPath(prefix, string(k))
+		p := slices.Concat(prefix, resource.PropertyPath{string(k)})
 		*out = append(*out, PropertyChange{
 			Path:     p.String(),
 			Kind:     ChangeDelete,
@@ -128,16 +128,8 @@ func (r *ResourceDiff) collectObjectDiff(prefix resource.PropertyPath, obj *reso
 			Replaces: r.isReplacePath(p),
 		})
 	}
-	updKeys := make([]resource.PropertyKey, 0, len(obj.Updates))
-	for k := range obj.Updates {
-		updKeys = append(updKeys, k)
-	}
-	sort.Slice(updKeys, func(i, j int) bool {
-		return updKeys[i] < updKeys[j]
-	})
-	for _, k := range updKeys {
-		p := appendPath(prefix, string(k))
-		r.collectValueDiff(p, obj.Updates[k], out)
+	for _, k := range slices.Sorted(maps.Keys(obj.Updates)) {
+		r.collectValueDiff(slices.Concat(prefix, resource.PropertyPath{string(k)}), obj.Updates[k], out)
 	}
 }
 
@@ -145,9 +137,8 @@ func (r *ResourceDiff) collectArrayDiff(prefix resource.PropertyPath, arr *resou
 	if arr == nil {
 		return
 	}
-	addIdx := sortedIntKeys(arr.Adds)
-	for _, idx := range addIdx {
-		p := appendPath(prefix, idx)
+	for _, idx := range slices.Sorted(maps.Keys(arr.Adds)) {
+		p := slices.Concat(prefix, resource.PropertyPath{idx})
 		*out = append(*out, PropertyChange{
 			Path:     p.String(),
 			Kind:     ChangeAdd,
@@ -155,9 +146,8 @@ func (r *ResourceDiff) collectArrayDiff(prefix resource.PropertyPath, arr *resou
 			Replaces: r.isReplacePath(p),
 		})
 	}
-	delIdx := sortedIntKeys(arr.Deletes)
-	for _, idx := range delIdx {
-		p := appendPath(prefix, idx)
+	for _, idx := range slices.Sorted(maps.Keys(arr.Deletes)) {
+		p := slices.Concat(prefix, resource.PropertyPath{idx})
 		*out = append(*out, PropertyChange{
 			Path:     p.String(),
 			Kind:     ChangeDelete,
@@ -165,14 +155,8 @@ func (r *ResourceDiff) collectArrayDiff(prefix resource.PropertyPath, arr *resou
 			Replaces: r.isReplacePath(p),
 		})
 	}
-	updIdx := make([]int, 0, len(arr.Updates))
-	for idx := range arr.Updates {
-		updIdx = append(updIdx, idx)
-	}
-	sort.Ints(updIdx)
-	for _, idx := range updIdx {
-		p := appendPath(prefix, idx)
-		r.collectValueDiff(p, arr.Updates[idx], out)
+	for _, idx := range slices.Sorted(maps.Keys(arr.Updates)) {
+		r.collectValueDiff(slices.Concat(prefix, resource.PropertyPath{idx}), arr.Updates[idx], out)
 	}
 }
 
@@ -198,12 +182,18 @@ func (r *ResourceDiff) isReplacePath(p resource.PropertyPath) bool {
 	if len(p) == 0 {
 		return false
 	}
-	pathStr := p.String()
-	if pd, ok := r.DetailedDiff[pathStr]; ok {
-		if isReplaceDiffKind(pd.Kind) {
-			return true
+	if len(r.DetailedDiff) > 0 {
+		if pd, ok := r.DetailedDiff[p.String()]; ok {
+			return isReplaceDiffKind(pd.Kind)
 		}
+		for i := len(p) - 1; i >= 1; i-- {
+			if pd, ok := r.DetailedDiff[p[:i].String()]; ok {
+				return isReplaceDiffKind(pd.Kind)
+			}
+		}
+		return false
 	}
+	pathStr := p.String()
 	topKey := fmt.Sprint(p[0])
 	for _, rk := range r.ReplaceKeys {
 		if rk == pathStr || rk == topKey {
@@ -229,57 +219,45 @@ func (r *ResourceDiff) LookupProperty(path string) (PropertyChange, bool) {
 	return r.lookupInObject(elems, elems, r.Diff)
 }
 
-func (r *ResourceDiff) lookupInObject(fullPath, rest resource.PropertyPath, obj *resource.ObjectDiff) (PropertyChange, bool) {
-	if obj == nil || len(rest) == 0 {
-		return PropertyChange{}, false
+func (r *ResourceDiff) leafOrSubpath(
+	fullPath, rest resource.PropertyPath,
+	kind PropertyChangeKind,
+	val resource.PropertyValue,
+) (PropertyChange, bool) {
+	if len(rest) > 1 {
+		var subFound bool
+		val, subFound = rest[1:].Get(val)
+		if !subFound {
+			return PropertyChange{}, false
+		}
 	}
-	keyStr, ok := rest[0].(string)
-	if !ok {
-		return PropertyChange{}, false
+	pc := PropertyChange{
+		Path:     fullPath.String(),
+		Kind:     kind,
+		Replaces: r.isReplacePath(fullPath),
 	}
-	k := resource.PropertyKey(keyStr)
+	if kind == ChangeAdd {
+		pc.New = val
+	} else {
+		pc.Old = val
+	}
+	return pc, true
+}
 
-	if val, found := obj.Adds[k]; found {
-		if len(rest) == 1 {
-			return PropertyChange{
-				Path:     fullPath.String(),
-				Kind:     ChangeAdd,
-				New:      val,
-				Replaces: r.isReplacePath(fullPath),
-			}, true
-		}
-		if subVal, subFound := rest[1:].Get(val); subFound {
-			return PropertyChange{
-				Path:     fullPath.String(),
-				Kind:     ChangeAdd,
-				New:      subVal,
-				Replaces: r.isReplacePath(fullPath),
-			}, true
-		}
-		return PropertyChange{}, false
+func lookupInMaps[K comparable](
+	r *ResourceDiff,
+	fullPath, rest resource.PropertyPath,
+	key K,
+	adds, deletes map[K]resource.PropertyValue,
+	updates map[K]resource.ValueDiff,
+) (PropertyChange, bool) {
+	if val, found := adds[key]; found {
+		return r.leafOrSubpath(fullPath, rest, ChangeAdd, val)
 	}
-
-	if val, found := obj.Deletes[k]; found {
-		if len(rest) == 1 {
-			return PropertyChange{
-				Path:     fullPath.String(),
-				Kind:     ChangeDelete,
-				Old:      val,
-				Replaces: r.isReplacePath(fullPath),
-			}, true
-		}
-		if subVal, subFound := rest[1:].Get(val); subFound {
-			return PropertyChange{
-				Path:     fullPath.String(),
-				Kind:     ChangeDelete,
-				Old:      subVal,
-				Replaces: r.isReplacePath(fullPath),
-			}, true
-		}
-		return PropertyChange{}, false
+	if val, found := deletes[key]; found {
+		return r.leafOrSubpath(fullPath, rest, ChangeDelete, val)
 	}
-
-	if vd, found := obj.Updates[k]; found {
+	if vd, found := updates[key]; found {
 		if len(rest) == 1 {
 			return PropertyChange{
 				Path:     fullPath.String(),
@@ -291,8 +269,18 @@ func (r *ResourceDiff) lookupInObject(fullPath, rest resource.PropertyPath, obj 
 		}
 		return r.lookupInValue(fullPath, rest[1:], vd)
 	}
-
 	return PropertyChange{}, false
+}
+
+func (r *ResourceDiff) lookupInObject(fullPath, rest resource.PropertyPath, obj *resource.ObjectDiff) (PropertyChange, bool) {
+	if obj == nil || len(rest) == 0 {
+		return PropertyChange{}, false
+	}
+	keyStr, ok := rest[0].(string)
+	if !ok {
+		return PropertyChange{}, false
+	}
+	return lookupInMaps(r, fullPath, rest, resource.PropertyKey(keyStr), obj.Adds, obj.Deletes, obj.Updates)
 }
 
 func (r *ResourceDiff) lookupInValue(fullPath, rest resource.PropertyPath, vd resource.ValueDiff) (PropertyChange, bool) {
@@ -313,56 +301,7 @@ func (r *ResourceDiff) lookupInValue(fullPath, rest resource.PropertyPath, vd re
 		if !ok {
 			return PropertyChange{}, false
 		}
-		if val, found := vd.Array.Adds[idx]; found {
-			if len(rest) == 1 {
-				return PropertyChange{
-					Path:     fullPath.String(),
-					Kind:     ChangeAdd,
-					New:      val,
-					Replaces: r.isReplacePath(fullPath),
-				}, true
-			}
-			if subVal, subFound := rest[1:].Get(val); subFound {
-				return PropertyChange{
-					Path:     fullPath.String(),
-					Kind:     ChangeAdd,
-					New:      subVal,
-					Replaces: r.isReplacePath(fullPath),
-				}, true
-			}
-			return PropertyChange{}, false
-		}
-		if val, found := vd.Array.Deletes[idx]; found {
-			if len(rest) == 1 {
-				return PropertyChange{
-					Path:     fullPath.String(),
-					Kind:     ChangeDelete,
-					Old:      val,
-					Replaces: r.isReplacePath(fullPath),
-				}, true
-			}
-			if subVal, subFound := rest[1:].Get(val); subFound {
-				return PropertyChange{
-					Path:     fullPath.String(),
-					Kind:     ChangeDelete,
-					Old:      subVal,
-					Replaces: r.isReplacePath(fullPath),
-				}, true
-			}
-			return PropertyChange{}, false
-		}
-		if subVD, found := vd.Array.Updates[idx]; found {
-			if len(rest) == 1 {
-				return PropertyChange{
-					Path:     fullPath.String(),
-					Kind:     ChangeUpdate,
-					Old:      subVD.Old,
-					New:      subVD.New,
-					Replaces: r.isReplacePath(fullPath),
-				}, true
-			}
-			return r.lookupInValue(fullPath, rest[1:], subVD)
-		}
+		return lookupInMaps(r, fullPath, rest, idx, vd.Array.Adds, vd.Array.Deletes, vd.Array.Updates)
 	}
 	return PropertyChange{}, false
 }
@@ -413,6 +352,15 @@ type PlanDiff struct {
 	Steps        []*ResourceDiff
 	RefreshSteps []*ResourceDiff
 	Events       []events.EngineEvent
+	Errors       []error
+}
+
+// Err returns the combined stream/decoding errors observed while capturing events, if any.
+func (p *PlanDiff) Err() error {
+	if p == nil {
+		return nil
+	}
+	return errors.Join(p.Errors...)
 }
 
 // FromEvents constructs a PlanDiff from raw engine events emitted by a Pulumi operation.
@@ -424,30 +372,57 @@ func FromEvents(op Operation, evts []events.EngineEvent) *PlanDiff {
 
 	stepIdxByURN := make(map[resource.URN]int)
 	refreshIdxByURN := make(map[resource.URN]int)
+	pendingRefresh := make(map[resource.URN]bool)
 
 	for _, ev := range evts {
-		if ev.ResourcePreEvent == nil {
-			continue
+		if ev.Error != nil {
+			pd.Errors = append(pd.Errors, ev.Error)
 		}
-		md := ev.ResourcePreEvent.Metadata
-		isRefresh := md.Op == apitype.OpRefresh
-		rd := resourceDiffFromMetadata(md, isRefresh)
 
-		if isRefresh {
-			if idx, exists := refreshIdxByURN[rd.URN]; exists {
-				pd.RefreshSteps[idx] = mergeResourceDiff(pd.RefreshSteps[idx], rd)
+		if ev.ResourcePreEvent != nil {
+			md := ev.ResourcePreEvent.Metadata
+			urn := resource.URN(md.URN)
+			if md.Op == apitype.OpRefresh {
+				pendingRefresh[urn] = true
+				rd := resourceDiffFromMetadata(md, true)
+				if idx, exists := refreshIdxByURN[urn]; exists {
+					pd.RefreshSteps[idx] = mergeResourceDiff(pd.RefreshSteps[idx], rd)
+				} else {
+					refreshIdxByURN[urn] = len(pd.RefreshSteps)
+					pd.RefreshSteps = append(pd.RefreshSteps, rd)
+				}
+				continue
+			}
+
+			delete(pendingRefresh, urn)
+			rd := resourceDiffFromMetadata(md, false)
+			if idx, exists := stepIdxByURN[rd.URN]; exists {
+				pd.Steps[idx] = mergeResourceDiff(pd.Steps[idx], rd)
 			} else {
-				refreshIdxByURN[rd.URN] = len(pd.RefreshSteps)
-				pd.RefreshSteps = append(pd.RefreshSteps, rd)
+				stepIdxByURN[rd.URN] = len(pd.Steps)
+				pd.Steps = append(pd.Steps, rd)
 			}
 			continue
 		}
 
-		if idx, exists := stepIdxByURN[rd.URN]; exists {
-			pd.Steps[idx] = mergeResourceDiff(pd.Steps[idx], rd)
-		} else {
-			stepIdxByURN[rd.URN] = len(pd.Steps)
-			pd.Steps = append(pd.Steps, rd)
+		if ev.ResOutputsEvent != nil {
+			md := ev.ResOutputsEvent.Metadata
+			urn := resource.URN(md.URN)
+			if pendingRefresh[urn] {
+				delete(pendingRefresh, urn)
+				rd := resourceDiffFromMetadata(md, true)
+				if idx, exists := refreshIdxByURN[urn]; exists {
+					pd.RefreshSteps[idx] = rd
+				} else {
+					refreshIdxByURN[urn] = len(pd.RefreshSteps)
+					pd.RefreshSteps = append(pd.RefreshSteps, rd)
+				}
+			}
+			continue
+		}
+
+		if ev.ResOpFailedEvent != nil {
+			delete(pendingRefresh, resource.URN(ev.ResOpFailedEvent.Metadata.URN))
 		}
 	}
 
@@ -488,27 +463,19 @@ func resourceDiffFromMetadata(md apitype.StepEventMetadata, isRefresh bool) *Res
 }
 
 func collectReplaceKeys(md apitype.StepEventMetadata) []string {
-	seen := make(map[string]struct{})
 	var keys []string
-	add := func(k string) {
-		if k == "" {
-			return
-		}
-		if _, ok := seen[k]; !ok {
-			seen[k] = struct{}{}
+	for _, k := range md.Keys {
+		if k != "" {
 			keys = append(keys, k)
 		}
 	}
-	for _, k := range md.Keys {
-		add(k)
-	}
 	for path, pd := range md.DetailedDiff {
-		if isReplaceDiffKind(pd.Kind) {
-			add(path)
+		if path != "" && isReplaceDiffKind(pd.Kind) {
+			keys = append(keys, path)
 		}
 	}
-	sort.Strings(keys)
-	return keys
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }
 
 func isReplaceDiffKind(k apitype.DiffKind) bool {
@@ -524,13 +491,6 @@ func isReplaceSubOp(op apitype.OpType) bool {
 }
 
 func mergeResourceDiff(existing, next *ResourceDiff) *ResourceDiff {
-	if existing == nil {
-		return next
-	}
-	if next == nil {
-		return existing
-	}
-
 	// Consolidate OpReplace with its paired OpCreateReplacement / OpDeleteReplaced / OpDiscardReplaced sub-steps.
 	if existing.Op == apitype.OpReplace && isReplaceSubOp(next.Op) {
 		backfillDiffMetadata(existing, next)
@@ -551,38 +511,36 @@ func mergeResourceDiff(existing, next *ResourceDiff) *ResourceDiff {
 }
 
 func backfillDiffMetadata(target, source *ResourceDiff) {
-	if target.Diff == nil && source.Diff != nil {
-		target.Diff = source.Diff
+	if len(source.ReplaceKeys) == 0 {
+		return
 	}
-	if len(target.DetailedDiff) == 0 && len(source.DetailedDiff) > 0 {
-		target.DetailedDiff = source.DetailedDiff
-	}
-	if len(target.HiddenDiffs) == 0 && len(source.HiddenDiffs) > 0 {
-		target.HiddenDiffs = source.HiddenDiffs
-	}
-	if len(source.ReplaceKeys) > 0 {
-		seen := make(map[string]struct{}, len(target.ReplaceKeys)+len(source.ReplaceKeys))
-		for _, k := range target.ReplaceKeys {
-			seen[k] = struct{}{}
-		}
-		for _, k := range source.ReplaceKeys {
-			if _, ok := seen[k]; !ok {
-				seen[k] = struct{}{}
-				target.ReplaceKeys = append(target.ReplaceKeys, k)
-			}
-		}
-		sort.Strings(target.ReplaceKeys)
-	}
+	target.ReplaceKeys = append(target.ReplaceKeys, source.ReplaceKeys...)
+	slices.Sort(target.ReplaceKeys)
+	target.ReplaceKeys = slices.Compact(target.ReplaceKeys)
 }
 
 func (p *PlanDiff) activeSteps() []*ResourceDiff {
 	if p == nil {
 		return nil
 	}
-	if p.Operation == OpRefresh && len(p.Steps) == 0 {
+	if p.Operation != OpRefresh {
+		return p.Steps
+	}
+	if len(p.Steps) == 0 {
 		return p.RefreshSteps
 	}
-	return p.Steps
+	seen := make(map[resource.URN]struct{}, len(p.RefreshSteps))
+	out := make([]*ResourceDiff, 0, len(p.RefreshSteps)+len(p.Steps))
+	for _, r := range p.RefreshSteps {
+		seen[r.URN] = struct{}{}
+		out = append(out, r)
+	}
+	for _, r := range p.Steps {
+		if _, ok := seen[r.URN]; !ok {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // Resources returns all user resources (excluding stack and provider resources) from the primary step list.
@@ -674,46 +632,42 @@ func (p *PlanDiff) Resource(nameOrURN string) (*ResourceDiff, error) {
 		return nil, fmt.Errorf("resource with URN %q not found in %s diff", nameOrURN, p.Operation)
 	}
 
-	var matches []*ResourceDiff
-	for _, r := range p.Resources() {
-		if r.Name == nameOrURN {
-			matches = append(matches, r)
+	var userMatches, otherMatches []*ResourceDiff
+	for _, r := range p.activeSteps() {
+		if r.Name != nameOrURN {
+			continue
+		}
+		if r.IsUserResource() {
+			userMatches = append(userMatches, r)
+		} else {
+			otherMatches = append(otherMatches, r)
 		}
 	}
 
-	switch len(matches) {
-	case 1:
+	matches := userMatches
+	if len(matches) == 0 {
+		matches = otherMatches
+	}
+	if len(matches) == 1 {
 		return matches[0], nil
-	case 0:
-		// Fall back to provider/stack resources if explicitly named.
-		var nonUserMatches []*ResourceDiff
-		for _, r := range p.activeSteps() {
-			if !r.IsUserResource() && r.Name == nameOrURN {
-				nonUserMatches = append(nonUserMatches, r)
-			}
-		}
-		if len(nonUserMatches) == 1 {
-			return nonUserMatches[0], nil
-		}
-		if len(nonUserMatches) > 1 {
-			urns := make([]string, len(nonUserMatches))
-			for i, m := range nonUserMatches {
-				urns[i] = string(m.URN)
-			}
-			return nil, fmt.Errorf("multiple resources named %q (%s); use ResourceByURN or ResourceByTypeAndName", nameOrURN, strings.Join(urns, ", "))
-		}
-		available := make([]string, 0, len(p.Resources()))
-		for _, r := range p.Resources() {
-			available = append(available, fmt.Sprintf("%s (%s)", r.Name, r.Type))
-		}
-		return nil, fmt.Errorf("resource %q not found in %s diff (available user resources: %v)", nameOrURN, p.Operation, available)
-	default:
+	}
+	if len(matches) > 1 {
 		urns := make([]string, len(matches))
 		for i, m := range matches {
 			urns[i] = string(m.URN)
 		}
-		return nil, fmt.Errorf("multiple user resources named %q (%s); use ResourceByURN or ResourceByTypeAndName", nameOrURN, strings.Join(urns, ", "))
+		kind := "resources"
+		if len(userMatches) > 1 {
+			kind = "user resources"
+		}
+		return nil, fmt.Errorf("multiple %s named %q (%s); use ResourceByURN or ResourceByTypeAndName", kind, nameOrURN, strings.Join(urns, ", "))
 	}
+
+	available := make([]string, 0, len(p.Resources()))
+	for _, r := range p.Resources() {
+		available = append(available, fmt.Sprintf("%s (%s)", r.Name, r.Type))
+	}
+	return nil, fmt.Errorf("resource %q not found in %s diff (available user resources: %v)", nameOrURN, p.Operation, available)
 }
 
 // String renders a deterministic multi-line summary of the PlanDiff.
@@ -728,7 +682,7 @@ func (p *PlanDiff) String() string {
 		}
 	}
 	var refreshChanged []string
-	if p.Operation != OpRefresh || len(p.Steps) > 0 {
+	if p.Operation != OpRefresh {
 		for _, r := range p.RefreshSteps {
 			if r.HasChanges() || r.HasPropertyDiffs() {
 				refreshChanged = append(refreshChanged, "  "+r.String())
@@ -736,12 +690,15 @@ func (p *PlanDiff) String() string {
 		}
 	}
 
-	if len(changed) == 0 && len(refreshChanged) == 0 {
+	if len(changed) == 0 && len(refreshChanged) == 0 && len(p.Errors) == 0 {
 		return fmt.Sprintf("%s: no changes", p.Operation)
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s:", p.Operation)
+	for _, err := range p.Errors {
+		fmt.Fprintf(&b, "\n  error: %v", err)
+	}
 	for _, line := range changed {
 		b.WriteByte('\n')
 		b.WriteString(line)
@@ -754,20 +711,4 @@ func (p *PlanDiff) String() string {
 		}
 	}
 	return b.String()
-}
-
-func appendPath(prefix resource.PropertyPath, elem any) resource.PropertyPath {
-	out := make(resource.PropertyPath, len(prefix)+1)
-	copy(out, prefix)
-	out[len(prefix)] = elem
-	return out
-}
-
-func sortedIntKeys(m map[int]resource.PropertyValue) []int {
-	keys := make([]int, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Ints(keys)
-	return keys
 }

@@ -34,7 +34,7 @@ func (pt *PulumiTest) RefreshErr(t PT, opts ...optrefresh.Option) (auto.RefreshR
 		pt.ClearGrpcLog(t)
 	}
 	collector := newEventCollector()
-	refreshOpts := append(slices.Clone(opts), optrefresh.EventStreams(collector.channel()))
+	refreshOpts := append(slices.Clone(opts), appendRefreshEventStream{ch: collector.ch})
 	var result auto.RefreshResult
 	err := pt.withProviders(t, pt.currentStack, func() error {
 		var refreshErr error

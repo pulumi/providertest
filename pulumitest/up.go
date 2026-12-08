@@ -34,7 +34,7 @@ func (pt *PulumiTest) UpErr(t PT, opts ...optup.Option) (auto.UpResult, error) {
 		pt.ClearGrpcLog(t)
 	}
 	collector := newEventCollector()
-	upOpts := append(slices.Clone(opts), optup.EventStreams(collector.channel()))
+	upOpts := append(slices.Clone(opts), appendUpEventStream{ch: collector.ch})
 	var result auto.UpResult
 	err := pt.withProviders(t, pt.currentStack, func() error {
 		var upErr error
