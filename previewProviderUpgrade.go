@@ -47,7 +47,9 @@ func PreviewProviderUpgrade(t pulumitest.PT, pulumiTest *pulumitest.PulumiTest, 
 	if options.NewSourcePath != "" {
 		previewTest.UpdateSource(t, options.NewSourcePath)
 	}
-	return previewTest.Preview(t, optpreview.Diff())
+	result := previewTest.Preview(t, optpreview.Diff())
+	pulumiTest.SetLastDiff(previewTest.LastDiff())
+	return result
 }
 
 func baselineProviderOpt(options optproviderupgrade.PreviewProviderUpgradeOptions, providerName string, baselineVersion string) opttest.Option {
