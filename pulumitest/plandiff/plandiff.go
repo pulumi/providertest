@@ -57,15 +57,16 @@ type Expect struct {
 
 // ResourceDiff holds the user-facing diff for a single resource step.
 type ResourceDiff struct {
-	URN          resource.URN
-	Type         tokens.Type
-	Name         string
-	Op           apitype.OpType
-	Diff         *resource.ObjectDiff
-	DetailedDiff map[string]apitype.PropertyDiff
-	ReplaceKeys  []string
-	HiddenDiffs  []resource.PropertyPath
-	IsRefresh    bool
+	URN             resource.URN
+	Type            tokens.Type
+	Name            string
+	Op              apitype.OpType
+	Diff            *resource.ObjectDiff
+	DetailedDiff    map[string]apitype.PropertyDiff
+	ReplaceKeys     []string
+	HiddenDiffs     []resource.PropertyPath
+	IsRefresh       bool
+	detailedReplace map[string]bool
 }
 
 // IsStack reports whether this resource is the root Pulumi stack resource.
@@ -83,9 +84,15 @@ func (r *ResourceDiff) IsUserResource() bool {
 	return !r.IsStack() && !r.IsProvider()
 }
 
-// HasChanges reports whether the resource operation performs any change (i.e. not OpSame).
+// HasChanges reports whether the resource operation performs any change (i.e. not OpSame or an unchanged OpRead).
 func (r *ResourceDiff) HasChanges() bool {
-	return r.Op != "" && r.Op != apitype.OpSame
+	if r.Op == "" || r.Op == apitype.OpSame {
+		return false
+	}
+	if r.Op == apitype.OpRead {
+		return r.HasPropertyDiffs()
+	}
+	return true
 }
 
 // HasPropertyDiffs reports whether the translated user-facing ObjectDiff contains any property changes.
@@ -182,13 +189,13 @@ func (r *ResourceDiff) isReplacePath(p resource.PropertyPath) bool {
 	if len(p) == 0 {
 		return false
 	}
-	if len(r.DetailedDiff) > 0 {
-		if pd, ok := r.DetailedDiff[p.String()]; ok {
-			return isReplaceDiffKind(pd.Kind)
+	if len(r.detailedReplace) > 0 {
+		if replaces, ok := r.detailedReplace[p.String()]; ok {
+			return replaces
 		}
 		for i := len(p) - 1; i >= 1; i-- {
-			if pd, ok := r.DetailedDiff[p[:i].String()]; ok {
-				return isReplaceDiffKind(pd.Kind)
+			if replaces, ok := r.detailedReplace[p[:i].String()]; ok {
+				return replaces
 			}
 		}
 		return false
@@ -411,11 +418,57 @@ func FromEvents(op Operation, evts []events.EngineEvent) *PlanDiff {
 			if pendingRefresh[urn] {
 				delete(pendingRefresh, urn)
 				rd := resourceDiffFromMetadata(md, true)
+				if rd.Op == apitype.OpRefresh {
+					switch {
+					case md.Old != nil && md.New == nil:
+						rd.Op = apitype.OpDelete
+					case rd.HasPropertyDiffs():
+						rd.Op = apitype.OpUpdate
+					default:
+						rd.Op = apitype.OpSame
+					}
+				}
 				if idx, exists := refreshIdxByURN[urn]; exists {
 					pd.RefreshSteps[idx] = rd
 				} else {
 					refreshIdxByURN[urn] = len(pd.RefreshSteps)
 					pd.RefreshSteps = append(pd.RefreshSteps, rd)
+				}
+				continue
+			}
+
+			typ := tokens.Type(md.Type)
+			if typ == "" && urn.IsValid() {
+				typ = urn.Type()
+			}
+			if typ == tokens.RootStackType {
+				outDiff, hiddenDiffs := TranslateStep(apitype.StepEventMetadata{
+					Op:  apitype.OpRefresh,
+					Old: md.Old,
+					New: md.New,
+				}, true)
+				if idx, exists := stepIdxByURN[urn]; exists {
+					if outDiff != nil || len(hiddenDiffs) > 0 {
+						pd.Steps[idx].Diff = outDiff
+						pd.Steps[idx].HiddenDiffs = hiddenDiffs
+					}
+				} else {
+					rd := resourceDiffFromMetadata(md, false)
+					rd.Diff = outDiff
+					rd.HiddenDiffs = hiddenDiffs
+					stepIdxByURN[urn] = len(pd.Steps)
+					pd.Steps = append(pd.Steps, rd)
+				}
+				continue
+			}
+
+			if md.Op == apitype.OpImport || md.Op == apitype.OpImportReplacement || md.Op == apitype.OpRead {
+				rd := resourceDiffFromMetadata(md, md.Op == apitype.OpRead)
+				if idx, exists := stepIdxByURN[urn]; exists {
+					pd.Steps[idx] = rd
+				} else {
+					stepIdxByURN[urn] = len(pd.Steps)
+					pd.Steps = append(pd.Steps, rd)
 				}
 			}
 			continue
@@ -444,22 +497,38 @@ func resourceDiffFromMetadata(md apitype.StepEventMetadata, isRefresh bool) *Res
 	replaceKeys := collectReplaceKeys(md)
 
 	var detailedDiff map[string]apitype.PropertyDiff
+	var detailedReplace map[string]bool
 	if md.DetailedDiff != nil {
 		detailedDiff = make(map[string]apitype.PropertyDiff, len(md.DetailedDiff))
 		maps.Copy(detailedDiff, md.DetailedDiff)
+		if len(md.DetailedDiff) > 0 {
+			detailedReplace = make(map[string]bool, len(md.DetailedDiff))
+			for rawPath, pd := range md.DetailedDiff {
+				detailedReplace[canonicalPropertyPath(rawPath)] = isReplaceDiffKind(pd.Kind)
+			}
+		}
 	}
 
 	return &ResourceDiff{
-		URN:          urn,
-		Type:         typ,
-		Name:         name,
-		Op:           md.Op,
-		Diff:         objDiff,
-		DetailedDiff: detailedDiff,
-		ReplaceKeys:  replaceKeys,
-		HiddenDiffs:  hiddenDiffs,
-		IsRefresh:    isRefresh,
+		URN:             urn,
+		Type:            typ,
+		Name:            name,
+		Op:              md.Op,
+		Diff:            objDiff,
+		DetailedDiff:    detailedDiff,
+		ReplaceKeys:     replaceKeys,
+		HiddenDiffs:     hiddenDiffs,
+		IsRefresh:       isRefresh,
+		detailedReplace: detailedReplace,
 	}
+}
+
+func canonicalPropertyPath(raw string) string {
+	elems, err := resource.ParsePropertyPath(raw)
+	if err != nil {
+		return raw
+	}
+	return elems.String()
 }
 
 func collectReplaceKeys(md apitype.StepEventMetadata) []string {
@@ -471,7 +540,7 @@ func collectReplaceKeys(md apitype.StepEventMetadata) []string {
 	}
 	for path, pd := range md.DetailedDiff {
 		if path != "" && isReplaceDiffKind(pd.Kind) {
-			keys = append(keys, path)
+			keys = append(keys, canonicalPropertyPath(path))
 		}
 	}
 	slices.Sort(keys)

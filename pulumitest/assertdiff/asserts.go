@@ -193,7 +193,11 @@ func HasExactPropertyDiffs(t TestingT, diff *plandiff.PlanDiff, nameOrURN string
 	}
 	expected := make(map[string]expectedEntry, len(want.Adds)+len(want.Deletes)+len(want.Updates))
 	for rawPath, newVal := range want.Adds {
-		expected[canonicalPath(rawPath)] = expectedEntry{kind: plandiff.ChangeAdd, new: newVal}
+		p := canonicalPath(rawPath)
+		if _, exists := expected[p]; exists {
+			t.Fatalf("duplicate path %q in expected property diffs", rawPath)
+		}
+		expected[p] = expectedEntry{kind: plandiff.ChangeAdd, new: newVal}
 	}
 	for rawPath, oldVal := range want.Deletes {
 		p := canonicalPath(rawPath)

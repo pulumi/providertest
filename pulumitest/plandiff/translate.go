@@ -38,6 +38,18 @@ func TranslateStep(md apitype.StepEventMetadata, refresh bool) (*resource.Object
 	}
 
 	var hiddenDiffs []resource.PropertyPath
+	var ignoreHidden resource.IgnorePathFunc
+	if len(hiddenPaths) > 0 {
+		ignoreHidden = func(p resource.PropertyPath) bool {
+			for _, hp := range hiddenPaths {
+				if hp.Contains(p) {
+					hiddenDiffs = append(hiddenDiffs, hp)
+					return true
+				}
+			}
+			return false
+		}
+	}
 
 	if md.DetailedDiff != nil {
 		if len(md.DetailedDiff) == 0 {
@@ -52,15 +64,7 @@ func TranslateStep(md apitype.StepEventMetadata, refresh bool) (*resource.Object
 				elements = resource.PropertyPath{rawPath}
 			}
 
-			hidden := false
-			for _, hp := range hiddenPaths {
-				if hp.Contains(elements) {
-					hiddenDiffs = append(hiddenDiffs, hp)
-					hidden = true
-					break
-				}
-			}
-			if hidden {
+			if ignoreHidden != nil && ignoreHidden(elements) {
 				continue
 			}
 
@@ -74,24 +78,31 @@ func TranslateStep(md apitype.StepEventMetadata, refresh bool) (*resource.Object
 				news = resource.NewObjectProperty(newOutputs)
 			}
 
-			addDiff(elements, pdiff.Kind, &rootDiff, olds, news)
+			addDiff(elements, elements, pdiff.Kind, &rootDiff, olds, news, ignoreHidden, &hiddenDiffs)
 		}
 
+		if rootDiff.Object != nil && !rootDiff.Object.AnyChanges() {
+			return nil, dedupeSortedPaths(hiddenDiffs)
+		}
 		return rootDiff.Object, dedupeSortedPaths(hiddenDiffs)
 	}
 
-	var diffOpts []resource.DiffOption
-	if len(hiddenPaths) > 0 {
-		ignoreFn := resource.IgnorePathFunc(func(p resource.PropertyPath) bool {
-			for _, hp := range hiddenPaths {
-				if hp.Contains(p) {
-					hiddenDiffs = append(hiddenDiffs, hp)
-					return true
-				}
+	diffOpts := []resource.DiffOption{
+		resource.IgnoreKeyFunc(resource.IsInternalPropertyKey),
+	}
+	if ignoreHidden != nil {
+		diffOpts = append(diffOpts, ignoreHidden)
+	}
+
+	filterDiffs := diffOpts
+	if len(md.Diffs) > 0 {
+		filterDiffs = append(slices.Clone(diffOpts), resource.IgnorePathFunc(func(p resource.PropertyPath) bool {
+			if len(p) != 1 {
+				return false
 			}
-			return false
-		})
-		diffOpts = append(diffOpts, ignoreFn)
+			k, ok := p[0].(string)
+			return ok && !slices.Contains(md.Diffs, k)
+		}))
 	}
 
 	var objDiff *resource.ObjectDiff
@@ -106,10 +117,10 @@ func TranslateStep(md apitype.StepEventMetadata, refresh bool) (*resource.Object
 			olds = oldOutputs
 		}
 		objDiff = olds.DiffWithOptions(resource.PropertyMap{}, diffOpts...)
-	case md.Op == apitype.OpRefresh || refresh:
-		objDiff = oldOutputs.DiffWithOptions(newOutputs, diffOpts...)
+	case md.Op == apitype.OpRefresh || md.Op == apitype.OpRead || refresh:
+		objDiff = oldOutputs.DiffWithOptions(newOutputs, filterDiffs...)
 	default:
-		objDiff = oldInputs.DiffWithOptions(newInputs, diffOpts...)
+		objDiff = oldInputs.DiffWithOptions(newInputs, filterDiffs...)
 	}
 
 	return objDiff, dedupeSortedPaths(hiddenDiffs)
@@ -164,10 +175,12 @@ func valueOrUnknown(v resource.PropertyValue, exists bool) resource.PropertyValu
 }
 
 func addDiff(
-	path resource.PropertyPath,
+	fullPath, path resource.PropertyPath,
 	kind apitype.DiffKind,
 	parent *resource.ValueDiff,
 	oldParent, newParent resource.PropertyValue,
+	ignoreHidden resource.IgnorePathFunc,
+	hiddenDiffs *[]resource.PropertyPath,
 ) {
 	if len(path) == 0 {
 		return
@@ -187,7 +200,7 @@ func addDiff(
 				Updates: make(map[int]resource.ValueDiff),
 			}
 		}
-		addDiffEntry(parent.Array.Adds, parent.Array.Deletes, parent.Array.Updates, elem, path, kind, oldVal, newVal, hasOld, hasNew)
+		addDiffEntry(parent.Array.Adds, parent.Array.Deletes, parent.Array.Updates, elem, fullPath, path, kind, oldVal, newVal, hasOld, hasNew, ignoreHidden, hiddenDiffs)
 	case string:
 		if parent.Object == nil {
 			parent.Object = &resource.ObjectDiff{
@@ -197,7 +210,7 @@ func addDiff(
 				Updates: make(map[resource.PropertyKey]resource.ValueDiff),
 			}
 		}
-		addDiffEntry(parent.Object.Adds, parent.Object.Deletes, parent.Object.Updates, resource.PropertyKey(elem), path, kind, oldVal, newVal, hasOld, hasNew)
+		addDiffEntry(parent.Object.Adds, parent.Object.Deletes, parent.Object.Updates, resource.PropertyKey(elem), fullPath, path, kind, oldVal, newVal, hasOld, hasNew, ignoreHidden, hiddenDiffs)
 	}
 }
 
@@ -205,10 +218,12 @@ func addDiffEntry[K comparable](
 	adds, deletes map[K]resource.PropertyValue,
 	updates map[K]resource.ValueDiff,
 	key K,
-	path resource.PropertyPath,
+	fullPath, path resource.PropertyPath,
 	kind apitype.DiffKind,
 	oldVal, newVal resource.PropertyValue,
 	hasOld, hasNew bool,
+	ignoreHidden resource.IgnorePathFunc,
+	hiddenDiffs *[]resource.PropertyPath,
 ) {
 	if len(path) == 1 {
 		switch kind {
@@ -217,11 +232,16 @@ func addDiffEntry[K comparable](
 		case apitype.DiffDelete, apitype.DiffDeleteReplace:
 			deletes[key] = valueOrUnknown(oldVal, hasOld)
 		default:
-			vd := resource.ValueDiff{Old: oldVal, New: newVal}
-			if d := oldVal.Diff(newVal); d != nil {
-				vd = *d
+			var diffOpts []resource.DiffOption
+			if ignoreHidden != nil {
+				diffOpts = append(diffOpts, resource.InitialPropertyPath(slices.Clone(fullPath)), ignoreHidden)
 			}
-			updates[key] = vd
+			prevHidden := len(*hiddenDiffs)
+			if d := oldVal.DiffWithOptions(newVal, diffOpts...); d != nil {
+				updates[key] = *d
+			} else if ignoreHidden == nil || len(*hiddenDiffs) == prevHidden {
+				updates[key] = resource.ValueDiff{Old: oldVal, New: newVal}
+			}
 		}
 		return
 	}
@@ -239,7 +259,7 @@ func addDiffEntry[K comparable](
 		if ed.New.IsNull() && hasNew {
 			ed.New = newVal
 		}
-		addDiff(path[1:], kind, &ed, oldVal, newVal)
+		addDiff(fullPath, path[1:], kind, &ed, oldVal, newVal, ignoreHidden, hiddenDiffs)
 		updates[key] = ed
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/archive"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/asset"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/plugin"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/sig"
 )
@@ -196,6 +198,31 @@ func decodeWireValue(v any) (resource.PropertyValue, bool) {
 					return resource.MakeSecret(elem), true
 				}
 				return elem, true
+			case sig.AssetSig:
+				if a, ok, err := asset.Deserialize(val); err == nil && ok {
+					return resource.NewAssetProperty(a), true
+				}
+			case sig.ArchiveSig:
+				if a, ok, err := archive.Deserialize(val); err == nil && ok {
+					return resource.NewArchiveProperty(a), true
+				}
+			case sig.ResourceReference:
+				if urnStr, ok := val["urn"].(string); ok {
+					urn := resource.URN(urnStr)
+					pkgVer, _ := val["packageVersion"].(string)
+					ref := resource.ResourceReference{
+						URN:            urn,
+						PackageVersion: pkgVer,
+					}
+					if urn.IsValid() {
+						ref.Name = urn.Name()
+						ref.Type = string(urn.Type())
+					}
+					if rawID, hasID := val["id"]; hasID {
+						ref.ID = decodePropertyValue(rawID)
+					}
+					return resource.NewResourceReferenceProperty(ref), true
+				}
 			}
 		}
 	}

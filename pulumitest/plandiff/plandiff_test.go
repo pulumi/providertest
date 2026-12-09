@@ -10,6 +10,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/events"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/archive"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/asset"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/plugin"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/sig"
 	"github.com/stretchr/testify/assert"
@@ -366,6 +368,165 @@ func TestDecodeWireValuesAndMatchers(t *testing.T) {
 	matcher := SecretValue("super-secret-token")
 	assert.NotContains(t, matcher.Describe(), "super-secret-token")
 	assert.NotContains(t, FormatExpected(matcher), "super-secret-token")
+
+	// Asset, Archive, and ResourceReference signatures decode to typed PropertyValues.
+	wantAsset, err := asset.FromText("hello")
+	require.NoError(t, err)
+	archiveDir := t.TempDir()
+	wantArchive, err := archive.FromPath(archiveDir)
+	require.NoError(t, err)
+	refURN := makeURN("aws:s3/bucket:Bucket", "target")
+
+	signed := decodePropertyMap(map[string]any{
+		"codeAsset": map[string]any{
+			sig.Key: sig.AssetSig,
+			"text":  "hello",
+			"hash":  wantAsset.Hash,
+		},
+		"codeArchive": map[string]any{
+			sig.Key: sig.ArchiveSig,
+			"path":  archiveDir,
+			"hash":  wantArchive.Hash,
+		},
+		"ref": map[string]any{
+			sig.Key:          sig.ResourceReference,
+			"urn":            refURN,
+			"id":             "target-id",
+			"packageVersion": "6.0.0",
+		},
+	})
+	assert.True(t, signed["codeAsset"].IsAsset())
+	assert.True(t, MatchesValue(signed["codeAsset"], resource.NewAssetProperty(wantAsset)))
+	assert.True(t, signed["codeArchive"].IsArchive())
+	assert.True(t, MatchesValue(signed["codeArchive"], resource.NewArchiveProperty(wantArchive)))
+	assert.True(t, signed["ref"].IsResourceReference())
+	assert.Equal(t, resource.URN(refURN), signed["ref"].ResourceReferenceValue().URN)
+	assert.Equal(t, "target-id", signed["ref"].ResourceReferenceValue().ID.StringValue())
+
+	// Updating an asset produces a single asset diff, not wire-format `.hash` leaf diffs.
+	wantAsset2, err := asset.FromText("world")
+	require.NoError(t, err)
+	assetDiff, _ := TranslateStep(apitype.StepEventMetadata{
+		Op:   apitype.OpUpdate,
+		URN:  makeURN("aws:lambda/function:Function", "fn"),
+		Type: "aws:lambda/function:Function",
+		Old: &apitype.StepEventStateMetadata{
+			Inputs: map[string]any{
+				"code": map[string]any{sig.Key: sig.AssetSig, "text": "hello", "hash": wantAsset.Hash},
+			},
+		},
+		New: &apitype.StepEventStateMetadata{
+			Inputs: map[string]any{
+				"code": map[string]any{sig.Key: sig.AssetSig, "text": "world", "hash": wantAsset2.Hash},
+			},
+		},
+	}, false)
+	require.NotNil(t, assetDiff)
+	require.Contains(t, assetDiff.Updates, resource.PropertyKey("code"))
+	assert.Nil(t, assetDiff.Updates["code"].Object)
+	assert.True(t, assetDiff.Updates["code"].Old.IsAsset())
+	assert.True(t, assetDiff.Updates["code"].New.IsAsset())
+}
+
+func TestTranslateStep_FallbackDiffsAndInternalKeys(t *testing.T) {
+	t.Parallel()
+
+	diff, _ := TranslateStep(apitype.StepEventMetadata{
+		Op:    apitype.OpUpdate,
+		URN:   makeURN("aws:s3/bucket:Bucket", "b"),
+		Type:  "aws:s3/bucket:Bucket",
+		Diffs: []string{"kept"},
+		Old: &apitype.StepEventStateMetadata{
+			Inputs: map[string]any{
+				"kept":    map[string]any{"nested": "old"},
+				"ignored": "old-ignored",
+				"__meta":  "old-meta",
+			},
+		},
+		New: &apitype.StepEventStateMetadata{
+			Inputs: map[string]any{
+				"kept":    map[string]any{"nested": "new"},
+				"ignored": "new-ignored",
+				"__meta":  "new-meta",
+			},
+		},
+	}, false)
+
+	require.NotNil(t, diff)
+	assert.Contains(t, diff.Updates, resource.PropertyKey("kept"))
+	assert.NotContains(t, diff.Updates, resource.PropertyKey("ignored"))
+	assert.NotContains(t, diff.Updates, resource.PropertyKey("__meta"))
+	require.NotNil(t, diff.Updates["kept"].Object)
+	assert.Contains(t, diff.Updates["kept"].Object.Updates, resource.PropertyKey("nested"))
+
+	refreshDiff, _ := TranslateStep(apitype.StepEventMetadata{
+		Op:   apitype.OpRefresh,
+		URN:  makeURN("aws:s3/bucket:Bucket", "b"),
+		Type: "aws:s3/bucket:Bucket",
+		Old: &apitype.StepEventStateMetadata{
+			Outputs: map[string]any{"acl": "private", "__meta": "v1"},
+		},
+		New: &apitype.StepEventStateMetadata{
+			Outputs: map[string]any{"acl": "private", "__meta": "v2"},
+		},
+	}, true)
+	assert.Nil(t, refreshDiff)
+}
+
+func TestTranslateStep_HideDiffsDescendantsOnParentDetailedDiff(t *testing.T) {
+	t.Parallel()
+
+	t.Run("hides descendant while keeping sibling under expanded parent", func(t *testing.T) {
+		diff, hidden := TranslateStep(apitype.StepEventMetadata{
+			Op:   apitype.OpUpdate,
+			URN:  makeURN("aws:s3/bucket:Bucket", "b"),
+			Type: "aws:s3/bucket:Bucket",
+			Old: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"settings": map[string]any{"mode": "a", "token": "secret-1"},
+				},
+			},
+			New: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"settings": map[string]any{"mode": "b", "token": "secret-2"},
+				},
+				HideDiffs: []resource.PropertyPath{{"settings", "token"}},
+			},
+			DetailedDiff: map[string]apitype.PropertyDiff{
+				"settings": {Kind: apitype.DiffUpdate, InputDiff: true},
+			},
+		}, false)
+		require.NotNil(t, diff)
+		assert.Equal(t, []resource.PropertyPath{{"settings", "token"}}, hidden)
+		settingsObj := diff.Updates["settings"].Object
+		require.NotNil(t, settingsObj)
+		assert.Contains(t, settingsObj.Updates, resource.PropertyKey("mode"))
+		assert.NotContains(t, settingsObj.Updates, resource.PropertyKey("token"))
+	})
+
+	t.Run("returns nil diff when only hidden descendant changed under parent", func(t *testing.T) {
+		diff, hidden := TranslateStep(apitype.StepEventMetadata{
+			Op:   apitype.OpUpdate,
+			URN:  makeURN("aws:s3/bucket:Bucket", "b"),
+			Type: "aws:s3/bucket:Bucket",
+			Old: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"settings": map[string]any{"token": "secret-1"},
+				},
+			},
+			New: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"settings": map[string]any{"token": "secret-2"},
+				},
+				HideDiffs: []resource.PropertyPath{{"settings", "token"}},
+			},
+			DetailedDiff: map[string]apitype.PropertyDiff{
+				"settings": {Kind: apitype.DiffUpdate, InputDiff: true},
+			},
+		}, false)
+		assert.Nil(t, diff)
+		assert.Equal(t, []resource.PropertyPath{{"settings", "token"}}, hidden)
+	})
 }
 
 func TestFromEvents_ReplaceAndLookup(t *testing.T) {
@@ -584,6 +745,161 @@ func TestFromEvents_RefreshOutputsAndNoDrift(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, "authenticated-read", c.New.StringValue())
 	})
+
+	t.Run("combined preview --refresh keeping OpRefresh on outputs classifies same/update/delete", func(t *testing.T) {
+		noDrift := FromEvents(OpPreview, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+			makeResOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+		})
+		require.Len(t, noDrift.RefreshResources(), 1)
+		assert.Equal(t, apitype.OpSame, noDrift.RefreshResources()[0].Op)
+		assert.False(t, noDrift.RefreshResources()[0].HasChanges())
+
+		drifted := FromEvents(OpPreview, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+			makeResOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "public-read"}},
+			}),
+		})
+		require.Len(t, drifted.RefreshResources(), 1)
+		assert.Equal(t, apitype.OpUpdate, drifted.RefreshResources()[0].Op)
+		assert.True(t, drifted.RefreshResources()[0].HasChanges())
+
+		deleted := FromEvents(OpPreview, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+			makeResOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+				New:  nil,
+			}),
+		})
+		require.Len(t, deleted.RefreshResources(), 1)
+		assert.Equal(t, apitype.OpDelete, deleted.RefreshResources()[0].Op)
+		assert.True(t, deleted.RefreshResources()[0].HasChanges())
+	})
+}
+
+func TestFromEvents_StackOutputsImportAndRead(t *testing.T) {
+	t.Parallel()
+
+	stackURN := makeURN("pulumi:pulumi:Stack", "proj-dev")
+	bucketURN := makeURN("aws:s3/bucket:Bucket", "myBucket")
+	readURN := makeURN("aws:s3/bucket:Bucket", "existing")
+
+	t.Run("stack output change on ResOutputsEvent is captured", func(t *testing.T) {
+		pd := FromEvents(OpPreview, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpSame,
+				URN:  stackURN,
+				Type: "pulumi:pulumi:Stack",
+			}),
+			makeResOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpSame,
+				URN:  stackURN,
+				Type: "pulumi:pulumi:Stack",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"endpoint": "old"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"endpoint": "new"}},
+			}),
+		})
+
+		s, ok := pd.ResourceByURN(stackURN)
+		require.True(t, ok)
+		assert.True(t, s.HasPropertyDiffs())
+		c, found := s.LookupProperty("endpoint")
+		require.True(t, found)
+		assert.Equal(t, ChangeUpdate, c.Kind)
+		assert.Equal(t, "old", c.Old.StringValue())
+		assert.Equal(t, "new", c.New.StringValue())
+		assert.Contains(t, pd.String(), "endpoint")
+	})
+
+	t.Run("OpImport uses ResOutputsEvent baseline after Read", func(t *testing.T) {
+		pd := FromEvents(OpPreview, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpImport,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"bucket": "b1"}},
+			}),
+			makeResOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpImport,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"bucket": "b1"}},
+				New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"bucket": "b1"}},
+			}),
+		})
+
+		r, err := pd.Resource("myBucket")
+		require.NoError(t, err)
+		assert.Equal(t, apitype.OpImport, r.Op)
+		assert.Empty(t, r.PropertyDiffs())
+	})
+
+	t.Run("OpRead distinguishes unchanged read from changed read", func(t *testing.T) {
+		unchanged := FromEvents(OpPreview, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRead,
+				URN:  readURN,
+				Type: "aws:s3/bucket:Bucket",
+			}),
+			makeResOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRead,
+				URN:  readURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"arn": "arn:aws:s3:::b"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"arn": "arn:aws:s3:::b"}},
+			}),
+		})
+		rUnchanged, err := unchanged.Resource("existing")
+		require.NoError(t, err)
+		assert.False(t, rUnchanged.HasChanges())
+
+		changed := FromEvents(OpPreview, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRead,
+				URN:  readURN,
+				Type: "aws:s3/bucket:Bucket",
+			}),
+			makeResOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRead,
+				URN:  readURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"arn": "arn:aws:s3:::old"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"arn": "arn:aws:s3:::new"}},
+			}),
+		})
+		rChanged, err := changed.Resource("existing")
+		require.NoError(t, err)
+		assert.True(t, rChanged.HasChanges())
+	})
 }
 
 func TestFromEvents_ForcedLogicalReplaceDoesNotBackfillPhysicalDeletes(t *testing.T) {
@@ -667,4 +983,23 @@ func TestResourceDiff_SiblingReplaceKinds(t *testing.T) {
 	labelChange, ok := r.LookupProperty("settings.label")
 	require.True(t, ok)
 	assert.False(t, labelChange.Replaces, "non-replacing sibling property must not be marked Replaces via top-level md.Keys")
+
+	// Canonicalizes quoted DetailedDiff keys like tags["env"] to match translated tags.env.
+	pdQuoted := FromEvents(OpPreview, []events.EngineEvent{
+		makeResourcePreEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpReplace,
+			URN:  bucketURN,
+			Type: "aws:s3/bucket:Bucket",
+			Old:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"tags": map[string]any{"env": "a"}}},
+			New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"tags": map[string]any{"env": "b"}}},
+			DetailedDiff: map[string]apitype.PropertyDiff{
+				`tags["env"]`: {Kind: apitype.DiffUpdateReplace, InputDiff: true},
+			},
+		}),
+	})
+	rq, err := pdQuoted.Resource("myBucket")
+	require.NoError(t, err)
+	tagEnv, ok := rq.LookupProperty("tags.env")
+	require.True(t, ok)
+	assert.True(t, tagEnv.Replaces)
 }

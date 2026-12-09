@@ -155,6 +155,62 @@ func TestAssertDiff_NoChanges(t *testing.T) {
 		assert.Contains(t, spy.errors[0], "expected no changes in preview diff")
 		assert.Contains(t, spy.errors[0], "acl")
 	})
+
+	t.Run("combined preview --refresh with no drift passes HasNoChanges", func(t *testing.T) {
+		pd := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
+			preEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::b",
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+			resOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRefresh,
+				URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::b",
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			}),
+		})
+		HasNoChanges(t, pd)
+	})
+
+	t.Run("stack output change fails HasNoChanges and unchanged OpRead passes", func(t *testing.T) {
+		pdChanged := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
+			preEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpSame,
+				URN:  "urn:pulumi:dev::p::pulumi:pulumi:Stack::p-dev",
+				Type: "pulumi:pulumi:Stack",
+			}),
+			resOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpSame,
+				URN:  "urn:pulumi:dev::p::pulumi:pulumi:Stack::p-dev",
+				Type: "pulumi:pulumi:Stack",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"url": "old"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"url": "new"}},
+			}),
+		})
+		spy := &spyT{}
+		HasNoChanges(spy, pdChanged)
+		require.Len(t, spy.errors, 1)
+		HasPropertyUpdate(t, pdChanged, "p-dev", "url", "old", "new")
+
+		pdRead := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
+			preEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRead,
+				URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::existing",
+				Type: "aws:s3/bucket:Bucket",
+			}),
+			resOutputsEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpRead,
+				URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::existing",
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"arn": "a"}},
+				New:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"arn": "a"}},
+			}),
+		})
+		HasNoChanges(t, pdRead)
+	})
 }
 
 func TestAssertDiff_PropertyAndExactAssertions(t *testing.T) {
@@ -240,6 +296,19 @@ func TestAssertDiff_PropertyAndExactAssertions(t *testing.T) {
 	HasPropertyUpdate(spyWrongVal, pd, "myBucket", "tags.env", "dev", "staging")
 	require.Len(t, spyWrongVal.errors, 1)
 	assert.Contains(t, spyWrongVal.errors[0], "staging")
+
+	// Duplicate canonical paths in Expect.Adds fail fast.
+	spyDup := &spyT{}
+	msg, panicked := runFatal(func() {
+		HasExactPropertyDiffs(spyDup, pd, "myBucket", plandiff.Expect{
+			Adds: map[string]any{
+				"labels.team":    "a",
+				`labels["team"]`: "b",
+			},
+		})
+	})
+	require.True(t, panicked)
+	assert.Contains(t, msg, "duplicate path")
 }
 
 func TestAssertDiff_CatchesOutputOnlyCollapseBug(t *testing.T) {
