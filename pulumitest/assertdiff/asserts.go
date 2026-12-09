@@ -69,12 +69,17 @@ func HasNoChanges(t TestingT, diff *plandiff.PlanDiff) {
 	}
 }
 
-// HasNoDeletes asserts that no resource in the diff is deleted or replaced.
+// HasNoDeletes asserts that no resource (including refresh steps) in the diff is deleted or replaced.
 func HasNoDeletes(t TestingT, diff *plandiff.PlanDiff) {
 	t.Helper()
 	requireDiff(t, diff)
 
-	if slices.ContainsFunc(diff.AllResources(), func(r *plandiff.ResourceDiff) bool { return slices.Contains(deleteOps, r.Op) }) {
+	isDelete := func(r *plandiff.ResourceDiff) bool {
+		return slices.Contains(deleteOps, r.Op)
+	}
+	hasDeletes := slices.ContainsFunc(diff.AllResources(), isDelete) ||
+		(diff.Operation != plandiff.OpRefresh && slices.ContainsFunc(diff.RefreshSteps, isDelete))
+	if hasDeletes {
 		t.Errorf("expected no deletes in %s diff:\n%s", diff.Operation, diff.String())
 	}
 }

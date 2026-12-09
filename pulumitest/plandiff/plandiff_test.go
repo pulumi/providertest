@@ -616,4 +616,89 @@ func TestResourceDiff_SiblingReplaceKinds(t *testing.T) {
 	tagEnv, ok := rq.LookupProperty("tags.env")
 	require.True(t, ok)
 	assert.True(t, tagEnv.Replaces)
+
+	// Canonicalizes top-level md.Keys needing quoting (e.g. "my-key" -> `["my-key"]`).
+	pdKey := FromEvents(OpPreview, []events.EngineEvent{
+		makeResourcePreEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpReplace,
+			URN:  bucketURN,
+			Type: "aws:s3/bucket:Bucket",
+			Keys: []string{"my-key"},
+			Old:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"my-key": "a"}},
+			New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"my-key": "b"}},
+		}),
+	})
+	rk, err := pdKey.Resource("myBucket")
+	require.NoError(t, err)
+	assert.Equal(t, []string{`["my-key"]`}, rk.ReplaceKeys)
+	myKeyChange, ok := rk.LookupProperty(`["my-key"]`)
+	require.True(t, ok)
+	assert.True(t, myKeyChange.Replaces)
+}
+
+func TestResourceDiff_LookupBeneathAtomicValueUpdate(t *testing.T) {
+	t.Parallel()
+
+	bucketURN := makeURN("aws:s3/bucket:Bucket", "myBucket")
+
+	t.Run("object to string reports descendant delete and leaves missing descendant false", func(t *testing.T) {
+		pd := FromEvents(OpPreview, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpUpdate,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"config": map[string]any{"enabled": true}}},
+				New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"config": "disabled"}},
+			}),
+		})
+		r, err := pd.Resource("myBucket")
+		require.NoError(t, err)
+
+		c, ok := r.LookupProperty("config.enabled")
+		require.True(t, ok)
+		assert.Equal(t, ChangeDelete, c.Kind)
+		assert.True(t, c.Old.BoolValue())
+
+		_, missing := r.LookupProperty("config.missing")
+		assert.False(t, missing)
+	})
+
+	t.Run("string to object reports descendant add", func(t *testing.T) {
+		pd := FromEvents(OpPreview, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpUpdate,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"config": "disabled"}},
+				New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"config": map[string]any{"enabled": true}}},
+			}),
+		})
+		r, err := pd.Resource("myBucket")
+		require.NoError(t, err)
+
+		c, ok := r.LookupProperty("config.enabled")
+		require.True(t, ok)
+		assert.Equal(t, ChangeAdd, c.Kind)
+		assert.True(t, c.New.BoolValue())
+	})
+
+	t.Run("object to unknown reports descendant update to computed", func(t *testing.T) {
+		pd := FromEvents(OpPreview, []events.EngineEvent{
+			makeResourcePreEvent(apitype.StepEventMetadata{
+				Op:   apitype.OpUpdate,
+				URN:  bucketURN,
+				Type: "aws:s3/bucket:Bucket",
+				Old:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"config": map[string]any{"enabled": true}}},
+				New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"config": plugin.UnknownStringValue}},
+			}),
+		})
+		r, err := pd.Resource("myBucket")
+		require.NoError(t, err)
+
+		c, ok := r.LookupProperty("config.enabled")
+		require.True(t, ok)
+		assert.Equal(t, ChangeUpdate, c.Kind)
+		assert.True(t, c.Old.BoolValue())
+		assert.True(t, IsUnknown(c.New))
+	})
 }

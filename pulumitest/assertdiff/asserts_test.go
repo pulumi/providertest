@@ -384,6 +384,40 @@ func TestAssertDiff_ReplaceKeysAndDeletes(t *testing.T) {
 		}),
 	})
 	HasReplaceKeys(t, pdQuoted, "myBucket", `tags["env"]`)
+
+	pdHyphenKey := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
+		preEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpReplace,
+			URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::myBucket",
+			Type: "aws:s3/bucket:Bucket",
+			Keys: []string{"my-key"},
+			Old:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"my-key": "a"}},
+			New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"my-key": "b"}},
+		}),
+	})
+	HasReplaceKeys(t, pdHyphenKey, "myBucket", "my-key")
+	HasReplaceKeys(t, pdHyphenKey, "myBucket", `["my-key"]`)
+
+	// Refresh-step OpDelete during preview --refresh must fail HasNoDeletes.
+	pdRefreshDelete := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
+		preEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpRefresh,
+			URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::vanished",
+			Type: "aws:s3/bucket:Bucket",
+			Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+		}),
+		resOutputsEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpRefresh,
+			URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::vanished",
+			Type: "aws:s3/bucket:Bucket",
+			Old:  &apitype.StepEventStateMetadata{Outputs: map[string]any{"acl": "private"}},
+			New:  nil,
+		}),
+	})
+	spyRefreshDel := &spyT{}
+	HasNoDeletes(spyRefreshDel, pdRefreshDelete)
+	require.Len(t, spyRefreshDel.errors, 1)
+	assert.Contains(t, spyRefreshDel.errors[0], "vanished")
 }
 
 func TestAssertDiff_SecretRedactionInFailures(t *testing.T) {
@@ -435,4 +469,112 @@ func TestAssertDiff_SecretRedactionInFailures(t *testing.T) {
 	assert.NotContains(t, spy.errors[0], "actual-old")
 	assert.NotContains(t, spy.errors[0], "actual-new")
 	assert.Contains(t, spy.errors[0], "[secret]")
+}
+
+func TestAssertDiff_FailurePaths(t *testing.T) {
+	t.Parallel()
+
+	pd := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
+		preEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpUpdate,
+			URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::b",
+			Type: "aws:s3/bucket:Bucket",
+			Old: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"del": "old-del",
+					"upd": "old-upd",
+				},
+			},
+			New: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"add": "new-add",
+					"upd": "new-upd",
+				},
+			},
+		}),
+	})
+
+	cases := []struct {
+		name string
+		call func(TestingT)
+		want string
+	}{
+		{
+			name: "ResourceOp mismatch",
+			call: func(tt TestingT) { ResourceOp(tt, pd, "b", apitype.OpCreate) },
+			want: "expected resource \"b\" to have op \"create\"",
+		},
+		{
+			name: "ResourceUnchanged on updated resource",
+			call: func(tt TestingT) { ResourceUnchanged(tt, pd, "b") },
+			want: "expected resource \"b\" to be unchanged",
+		},
+		{
+			name: "HasPropertyAdd missing",
+			call: func(tt TestingT) { HasPropertyAdd(tt, pd, "b", "missing", "x") },
+			want: "expected add diff on property \"missing\"",
+		},
+		{
+			name: "HasPropertyAdd wrong kind",
+			call: func(tt TestingT) { HasPropertyAdd(tt, pd, "b", "upd", "new-upd") },
+			want: "expected add diff on property \"upd\" of resource \"b\", got update",
+		},
+		{
+			name: "HasPropertyAdd wrong value",
+			call: func(tt TestingT) { HasPropertyAdd(tt, pd, "b", "add", "wrong") },
+			want: "property \"add\" add on resource \"b\": expected \"wrong\"",
+		},
+		{
+			name: "HasPropertyDelete missing",
+			call: func(tt TestingT) { HasPropertyDelete(tt, pd, "b", "missing", "x") },
+			want: "expected delete diff on property \"missing\"",
+		},
+		{
+			name: "HasPropertyDelete wrong kind",
+			call: func(tt TestingT) { HasPropertyDelete(tt, pd, "b", "upd", "old-upd") },
+			want: "expected delete diff on property \"upd\" of resource \"b\", got update",
+		},
+		{
+			name: "HasPropertyDelete wrong value",
+			call: func(tt TestingT) { HasPropertyDelete(tt, pd, "b", "del", "wrong") },
+			want: "property \"del\" delete on resource \"b\": expected old value \"wrong\"",
+		},
+		{
+			name: "HasExactPropertyDiffs missing and value mismatches",
+			call: func(tt TestingT) {
+				HasExactPropertyDiffs(tt, pd, "b", plandiff.Expect{
+					Adds:    map[string]any{"add": "wrong-add", "extra": "1"},
+					Deletes: map[string]any{"del": "wrong-del"},
+					Updates: map[string]plandiff.Change{
+						"upd": {Old: "wrong-old", New: "wrong-new"},
+					},
+				})
+			},
+			want: "missing add on \"extra\"",
+		},
+		{
+			name: "HasExactPropertyDiffs wrong kind",
+			call: func(tt TestingT) {
+				HasExactPropertyDiffs(tt, pd, "b", plandiff.Expect{
+					Adds:    map[string]any{"del": "old-del", "add": "new-add"},
+					Updates: map[string]plandiff.Change{"upd": {Old: "old-upd", New: "new-upd"}},
+				})
+			},
+			want: "path \"del\": expected add, got delete",
+		},
+		{
+			name: "HasReplaceKeys on non-replaced resource",
+			call: func(tt TestingT) { HasReplaceKeys(tt, pd, "b", "upd") },
+			want: "expected resource \"b\" to be replaced",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &spyT{}
+			tc.call(spy)
+			require.Len(t, spy.errors, 1)
+			assert.Contains(t, spy.errors[0], tc.want)
+		})
+	}
 }

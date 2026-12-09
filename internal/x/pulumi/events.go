@@ -213,7 +213,7 @@ func collectReplaceKeys(md apitype.StepEventMetadata) []string {
 	var keys []string
 	for _, k := range md.Keys {
 		if k != "" {
-			keys = append(keys, k)
+			keys = append(keys, resource.PropertyPath{k}.String())
 		}
 	}
 	for path, pd := range md.DetailedDiff {

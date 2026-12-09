@@ -202,7 +202,7 @@ func (r *ResourceDiff) isReplacePath(p resource.PropertyPath) bool {
 		return false
 	}
 	pathStr := p.String()
-	topKey := fmt.Sprint(p[0])
+	topKey := p[:1].String()
 	for _, rk := range r.ReplaceKeys {
 		if rk == pathStr || rk == topKey {
 			return true
@@ -311,7 +311,45 @@ func (r *ResourceDiff) lookupInValue(fullPath, rest resource.PropertyPath, vd re
 		}
 		return lookupInMaps(r, fullPath, rest, idx, vd.Array.Adds, vd.Array.Deletes, vd.Array.Updates)
 	}
-	return PropertyChange{}, false
+	return r.lookupInAtomicUpdate(fullPath, rest, vd)
+}
+
+func (r *ResourceDiff) lookupInAtomicUpdate(fullPath, rest resource.PropertyPath, vd resource.ValueDiff) (PropertyChange, bool) {
+	oldSub, hasOld := rest.Get(vd.Old)
+	newSub, hasNew := rest.Get(vd.New)
+	oldOpaque := IsUnknown(vd.Old) || IsSecret(vd.Old)
+	newOpaque := IsUnknown(vd.New) || IsSecret(vd.New)
+
+	pc := PropertyChange{
+		Path:     fullPath.String(),
+		Replaces: r.isReplacePath(fullPath),
+	}
+	switch {
+	case hasOld && hasNew:
+		if oldSub.DeepEquals(newSub) {
+			return PropertyChange{}, false
+		}
+		pc.Kind = ChangeUpdate
+		pc.Old = oldSub
+		pc.New = newSub
+	case hasOld && newOpaque:
+		pc.Kind = ChangeUpdate
+		pc.Old = oldSub
+		pc.New = vd.New
+	case oldOpaque && hasNew:
+		pc.Kind = ChangeUpdate
+		pc.Old = vd.Old
+		pc.New = newSub
+	case hasOld:
+		pc.Kind = ChangeDelete
+		pc.Old = oldSub
+	case hasNew:
+		pc.Kind = ChangeAdd
+		pc.New = newSub
+	default:
+		return PropertyChange{}, false
+	}
+	return pc, true
 }
 
 // String returns a deterministic human-readable summary of this resource diff.

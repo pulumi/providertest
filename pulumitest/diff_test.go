@@ -58,9 +58,11 @@ func TestLastDiff(t *testing.T) {
 	// Subsequent preview and refresh should show zero user-facing changes.
 	pt.Preview(t, optpreview.Diff())
 	assertdiff.HasNoChanges(t, pt.LastDiff())
+	assertdiff.ResourceUnchanged(t, pt.LastDiff(), "username")
 
 	pt.Refresh(t)
 	assertdiff.HasNoChanges(t, pt.LastDiff())
+	assertdiff.ResourceUnchanged(t, pt.LastDiff(), "username")
 
 	// Adding a second resource creates only that resource and keeps username unchanged.
 	require.NoError(t, os.WriteFile(filepath.Join(pt.WorkingDir(), "Pulumi.yaml"), passwordProgramYAML(10), 0o600))

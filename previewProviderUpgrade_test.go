@@ -27,12 +27,14 @@ func TestPreviewUpgradeCached(t *testing.T) {
 	assertpreview.HasNoReplacements(t, uncachedPreviewResult)
 	assertpreview.HasNoChanges(t, uncachedPreviewResult)
 	assertdiff.HasNoChanges(t, test.LastDiff())
+	assertdiff.ResourceUnchanged(t, test.LastDiff(), "username")
 
 	cachedPreviewResult := providertest.PreviewProviderUpgrade(t, test, "random", "4.5.0",
 		optproviderupgrade.CacheDir(cacheDir, "{programName}", "{baselineVersion}"),
 		optproviderupgrade.DisableAttach())
 	assert.Equal(t, uncachedPreviewResult, cachedPreviewResult, "expected uncached and cached preview to be the same")
 	assertdiff.HasNoChanges(t, test.LastDiff())
+	assertdiff.ResourceUnchanged(t, test.LastDiff(), "username")
 }
 
 func TestPreviewUpgradeWithKnownSourceEdit(t *testing.T) {
