@@ -287,7 +287,7 @@ func HasReplaceKeys(t TestingT, diff *plandiff.PlanDiff, nameOrURN string, wantK
 	}
 	var missing []string
 	for _, k := range wantKeys {
-		if !slices.Contains(r.ReplaceKeys, k) {
+		if !slices.Contains(r.ReplaceKeys, canonicalPath(k)) {
 			missing = append(missing, k)
 		}
 	}

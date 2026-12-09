@@ -434,7 +434,7 @@ func TestTranslateStep_FallbackDiffsAndInternalKeys(t *testing.T) {
 	require.NotNil(t, diff.Updates["kept"].Object)
 	assert.Contains(t, diff.Updates["kept"].Object.Updates, resource.PropertyKey("nested"))
 
-	refreshDiff, _ := TranslateStep(apitype.StepEventMetadata{
+	refreshUnchanged, _ := TranslateStep(apitype.StepEventMetadata{
 		Op:   apitype.OpRefresh,
 		URN:  makeURN("aws:s3/bucket:Bucket", "b"),
 		Type: "aws:s3/bucket:Bucket",
@@ -445,13 +445,52 @@ func TestTranslateStep_FallbackDiffsAndInternalKeys(t *testing.T) {
 			Outputs: map[string]any{"acl": "private", "__meta": "v2"},
 		},
 	}, true)
-	assert.Nil(t, refreshDiff)
+	assert.Nil(t, refreshUnchanged)
+
+	refreshIgnoresDiffsFilter, _ := TranslateStep(apitype.StepEventMetadata{
+		Op:    apitype.OpRefresh,
+		URN:   makeURN("aws:s3/bucket:Bucket", "b"),
+		Type:  "aws:s3/bucket:Bucket",
+		Diffs: []string{"acl"},
+		Old: &apitype.StepEventStateMetadata{
+			Outputs: map[string]any{"acl": "private", "region": "us-east-1", "__meta": "v1"},
+		},
+		New: &apitype.StepEventStateMetadata{
+			Outputs: map[string]any{"acl": "private", "region": "us-west-2", "__meta": "v2"},
+		},
+	}, true)
+	require.NotNil(t, refreshIgnoresDiffsFilter)
+	assert.Contains(t, refreshIgnoresDiffsFilter.Updates, resource.PropertyKey("region"))
+	assert.NotContains(t, refreshIgnoresDiffsFilter.Updates, resource.PropertyKey("__meta"))
+}
+
+func TestTranslateStep_OpSameIgnoresDetailedDiff(t *testing.T) {
+	t.Parallel()
+
+	diff, hidden := TranslateStep(apitype.StepEventMetadata{
+		Op:   apitype.OpSame,
+		URN:  makeURN("aws:s3/bucket:Bucket", "b"),
+		Type: "aws:s3/bucket:Bucket",
+		Old: &apitype.StepEventStateMetadata{
+			Inputs:    map[string]any{"bucket": "old"},
+			HideDiffs: []resource.PropertyPath{{"bucket"}},
+		},
+		New: &apitype.StepEventStateMetadata{
+			Inputs:    map[string]any{"bucket": "new"},
+			HideDiffs: []resource.PropertyPath{{"bucket"}},
+		},
+		DetailedDiff: map[string]apitype.PropertyDiff{
+			"bucket": {Kind: apitype.DiffUpdate, InputDiff: true},
+		},
+	}, false)
+	assert.Nil(t, diff)
+	assert.Empty(t, hidden)
 }
 
 func TestTranslateStep_HideDiffsDescendantsOnParentDetailedDiff(t *testing.T) {
 	t.Parallel()
 
-	t.Run("hides descendant while keeping sibling under expanded parent", func(t *testing.T) {
+	t.Run("parent DetailedDiff matches upstream CLI and does not filter descendant HideDiffs", func(t *testing.T) {
 		diff, hidden := TranslateStep(apitype.StepEventMetadata{
 			Op:   apitype.OpUpdate,
 			URN:  makeURN("aws:s3/bucket:Bucket", "b"),
@@ -472,14 +511,14 @@ func TestTranslateStep_HideDiffsDescendantsOnParentDetailedDiff(t *testing.T) {
 			},
 		}, false)
 		require.NotNil(t, diff)
-		assert.Equal(t, []resource.PropertyPath{{"settings", "token"}}, hidden)
+		assert.Empty(t, hidden)
 		settingsObj := diff.Updates["settings"].Object
 		require.NotNil(t, settingsObj)
 		assert.Contains(t, settingsObj.Updates, resource.PropertyKey("mode"))
-		assert.NotContains(t, settingsObj.Updates, resource.PropertyKey("token"))
+		assert.Contains(t, settingsObj.Updates, resource.PropertyKey("token"))
 	})
 
-	t.Run("returns nil diff when only hidden descendant changed under parent", func(t *testing.T) {
+	t.Run("direct DetailedDiff entry matching HideDiffs is hidden", func(t *testing.T) {
 		diff, hidden := TranslateStep(apitype.StepEventMetadata{
 			Op:   apitype.OpUpdate,
 			URN:  makeURN("aws:s3/bucket:Bucket", "b"),
@@ -496,7 +535,7 @@ func TestTranslateStep_HideDiffsDescendantsOnParentDetailedDiff(t *testing.T) {
 				HideDiffs: []resource.PropertyPath{{"settings", "token"}},
 			},
 			DetailedDiff: map[string]apitype.PropertyDiff{
-				"settings": {Kind: apitype.DiffUpdate, InputDiff: true},
+				"settings.token": {Kind: apitype.DiffUpdate, InputDiff: true},
 			},
 		}, false)
 		assert.Nil(t, diff)

@@ -8,8 +8,10 @@ import (
 	"github.com/pulumi/providertest/optproviderupgrade"
 	"github.com/pulumi/providertest/providers"
 	"github.com/pulumi/providertest/pulumitest"
+	"github.com/pulumi/providertest/pulumitest/assertdiff"
 	"github.com/pulumi/providertest/pulumitest/assertpreview"
 	"github.com/pulumi/providertest/pulumitest/opttest"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -24,11 +26,13 @@ func TestPreviewUpgradeCached(t *testing.T) {
 		optproviderupgrade.DisableAttach())
 	assertpreview.HasNoReplacements(t, uncachedPreviewResult)
 	assertpreview.HasNoChanges(t, uncachedPreviewResult)
+	assertdiff.HasNoChanges(t, test.LastDiff())
 
 	cachedPreviewResult := providertest.PreviewProviderUpgrade(t, test, "random", "4.5.0",
 		optproviderupgrade.CacheDir(cacheDir, "{programName}", "{baselineVersion}"),
 		optproviderupgrade.DisableAttach())
 	assert.Equal(t, uncachedPreviewResult, cachedPreviewResult, "expected uncached and cached preview to be the same")
+	assertdiff.HasNoChanges(t, test.LastDiff())
 }
 
 func TestPreviewUpgradeWithKnownSourceEdit(t *testing.T) {
@@ -45,6 +49,7 @@ func TestPreviewUpgradeWithKnownSourceEdit(t *testing.T) {
 
 	assert.Contains(t, previewResult.StdOut, "random:index/randomPassword:RandomPassword::password")
 	assert.Contains(t, previewResult.StdOut, "+ 1 to create\n")
+	assertdiff.ResourceOp(t, test.LastDiff(), "password", apitype.OpCreate)
 }
 
 func TestPreviewWithInvokeReplayed(t *testing.T) {

@@ -370,12 +370,48 @@ func TestAssertDiff_ReplaceKeysAndDeletes(t *testing.T) {
 	HasReplaceKeys(spyKey, pd, "myBucket", "bucket", "region")
 	require.Len(t, spyKey.errors, 1)
 	assert.True(t, strings.Contains(spyKey.errors[0], "missing [region]"))
+
+	pdQuoted := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
+		preEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpReplace,
+			URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::myBucket",
+			Type: "aws:s3/bucket:Bucket",
+			Old:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"tags": map[string]any{"env": "a"}}},
+			New:  &apitype.StepEventStateMetadata{Inputs: map[string]any{"tags": map[string]any{"env": "b"}}},
+			DetailedDiff: map[string]apitype.PropertyDiff{
+				`tags["env"]`: {Kind: apitype.DiffUpdateReplace, InputDiff: true},
+			},
+		}),
+	})
+	HasReplaceKeys(t, pdQuoted, "myBucket", `tags["env"]`)
 }
 
-func TestAssertDiff_SecretFailureRedactsExpectedValue(t *testing.T) {
+func TestAssertDiff_SecretRedactionInFailures(t *testing.T) {
 	t.Parallel()
 
-	pd := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
+	pdBlinded := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
+		preEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpUpdate,
+			URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::b",
+			Type: "aws:s3/bucket:Bucket",
+			Old: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"secret": map[string]any{sig.Key: sig.Secret, "ciphertext": "[secret]"},
+				},
+			},
+			New: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"secret": map[string]any{sig.Key: sig.Secret, "ciphertext": "[secret]"},
+				},
+			},
+			DetailedDiff: map[string]apitype.PropertyDiff{
+				"secret": {Kind: apitype.DiffUpdate, InputDiff: true},
+			},
+		}),
+	})
+	HasPropertyUpdate(t, pdBlinded, "b", "secret", plandiff.Secret(), plandiff.Secret())
+
+	pdPlaintext := plandiff.FromEvents(plandiff.OpPreview, []events.EngineEvent{
 		preEvent(apitype.StepEventMetadata{
 			Op:   apitype.OpUpdate,
 			URN:  "urn:pulumi:dev::p::aws:s3/bucket:Bucket::b",
@@ -394,9 +430,9 @@ func TestAssertDiff_SecretFailureRedactsExpectedValue(t *testing.T) {
 	})
 
 	spy := &spyT{}
-	HasPropertyUpdate(spy, pd, "b", "secret", plandiff.SecretValue("actual-old"), plandiff.SecretValue("super-secret-token"))
+	HasPropertyUpdate(spy, pdPlaintext, "b", "secret", plandiff.Secret(), "not-a-secret")
 	require.Len(t, spy.errors, 1)
-	assert.NotContains(t, spy.errors[0], "super-secret-token")
+	assert.NotContains(t, spy.errors[0], "actual-old")
 	assert.NotContains(t, spy.errors[0], "actual-new")
-	assert.Contains(t, spy.errors[0], "[secret (expected value redacted)]")
+	assert.Contains(t, spy.errors[0], "[secret]")
 }

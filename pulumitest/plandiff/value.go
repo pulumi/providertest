@@ -52,29 +52,6 @@ func Secret() Matcher {
 	}
 }
 
-// SecretValue matches a secret value whose inner element matches expected.
-func SecretValue(expected any) Matcher {
-	describe := "[secret (expected value redacted)]"
-	if m, ok := expected.(Matcher); ok && m.Describe() == "[computed]" {
-		describe = "[secret (computed)]"
-	}
-	return matcherFunc{
-		match: func(v resource.PropertyValue) bool {
-			if v.IsSecret() {
-				return MatchesValue(v.SecretValue().Element, expected)
-			}
-			if v.IsOutput() && v.OutputValue().Secret {
-				if !v.OutputValue().Known {
-					return MatchesValue(unknownPropertyValue(), expected)
-				}
-				return MatchesValue(v.OutputValue().Element, expected)
-			}
-			return false
-		},
-		describe: describe,
-	}
-}
-
 // IsUnknown reports whether v represents a computed/unknown preview value.
 func IsUnknown(v resource.PropertyValue) bool {
 	return v.IsComputed() || (v.IsOutput() && !v.OutputValue().Known)
@@ -144,12 +121,6 @@ func FormatExpected(expected any) string {
 		return FormatValue(pv)
 	}
 	return FormatValue(goValueToPropertyValue(expected))
-}
-
-func unknownPropertyValue() resource.PropertyValue {
-	return resource.NewComputedProperty(resource.Computed{
-		Element: resource.NewStringProperty(""),
-	})
 }
 
 func decodeJSONNumber(v any) (resource.PropertyValue, bool) {

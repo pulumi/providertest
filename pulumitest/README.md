@@ -265,6 +265,8 @@ providertest.PreviewProviderUpgrade(t, pt, "aws", "7.0.0")
 assertdiff.HasNoChanges(t, pt.LastDiff())
 ```
 
+> **Note on secrets:** Pulumi's engine event stream always blinds secret values (`[secret]`), so use `plandiff.Secret()` when asserting on secret properties. Because blinded old and new secret values decode identically, secret-only changes without a provider `DetailedDiff` (such as changed secret stack outputs) report no property diff.
+
 ### Summary-Only Assertions
 
 The `assertup`, `assertpreview`, and `assertrefresh` modules assert on aggregate operation counts from the Automation API result:

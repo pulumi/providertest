@@ -25,6 +25,10 @@
 //     pkg/backend/display/diff.go / object_diff.go (diff filtering & fallback)
 //   - events.go:    pkg/backend/display/diff.go (step pre/outputs event correlation)
 //
+// Note on secrets: Pulumi's `--event-log` (pkg/backend/display/display.go)
+// always invokes ConvertEngineEvent(..., false) with config.BlindingCrypter, so
+// secrets on real engine event streams arrive blinded (`ciphertext: "[secret]"`).
+//
 // Removal condition: once pulumi/pulumi exposes a supported SDK/engine diff
 // payload on engine events (see pulumi/pulumi#24263) and providertest bumps its
 // minimum pulumi/sdk/v3 version to include it, this entire package should be

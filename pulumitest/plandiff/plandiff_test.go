@@ -111,35 +111,36 @@ func TestMatchersAndSecretRedaction(t *testing.T) {
 
 	computed := resource.NewComputedProperty(resource.Computed{Element: resource.NewStringProperty("")})
 	secretStr := resource.MakeSecret(resource.NewStringProperty("s3cr3t"))
-	secretNum := resource.MakeSecret(resource.NewNumberProperty(42))
-	secretBool := resource.MakeSecret(resource.NewBoolProperty(true))
-	secretArr := resource.MakeSecret(resource.NewArrayProperty([]resource.PropertyValue{
-		resource.NewNumberProperty(1),
-		resource.NewNumberProperty(2),
-	}))
-	secretObj := resource.MakeSecret(resource.NewObjectProperty(resource.PropertyMap{
-		"k": resource.NewStringProperty("v"),
-	}))
 	secretUnknown := resource.MakeSecret(computed)
 
 	assert.True(t, MatchesValue(computed, Unknown()))
 	assert.True(t, MatchesValue(computed, Any()))
 	assert.True(t, MatchesValue(resource.NewNumberProperty(42), 42))
 	assert.True(t, MatchesValue(secretStr, Secret()))
-	assert.True(t, MatchesValue(secretStr, SecretValue("s3cr3t")))
-	assert.True(t, MatchesValue(secretNum, SecretValue(42)))
-	assert.True(t, MatchesValue(secretBool, SecretValue(true)))
-	assert.True(t, MatchesValue(secretArr, SecretValue([]any{1, 2})))
-	assert.True(t, MatchesValue(secretObj, SecretValue(map[string]string{"k": "v"})))
-	assert.True(t, MatchesValue(secretUnknown, SecretValue(Unknown())))
-
+	assert.True(t, MatchesValue(secretUnknown, Secret()))
 	assert.Equal(t, "[secret]", FormatValue(secretStr))
 	assert.Equal(t, "[computed]", FormatValue(computed))
 	assert.False(t, strings.Contains(FormatValue(secretStr), "s3cr3t"))
 
-	matcher := SecretValue("super-secret-token")
-	assert.NotContains(t, matcher.Describe(), "super-secret-token")
-	assert.NotContains(t, FormatExpected(matcher), "super-secret-token")
+	// Blinded secrets from real `--event-log` streams (`ciphertext: "[secret]"`) match Secret() and format safely.
+	pd := FromEvents(OpPreview, []events.EngineEvent{
+		makeResourcePreEvent(apitype.StepEventMetadata{
+			Op:   apitype.OpCreate,
+			URN:  makeURN("aws:s3/bucket:Bucket", "b"),
+			Type: "aws:s3/bucket:Bucket",
+			New: &apitype.StepEventStateMetadata{
+				Inputs: map[string]any{
+					"token": map[string]any{sig.Key: sig.Secret, "ciphertext": "[secret]"},
+				},
+			},
+		}),
+	})
+	r, err := pd.Resource("b")
+	require.NoError(t, err)
+	tokenChange, ok := r.LookupProperty("token")
+	require.True(t, ok)
+	assert.True(t, MatchesValue(tokenChange.New, Secret()))
+	assert.Equal(t, "[secret]", FormatValue(tokenChange.New))
 }
 
 func TestFromEvents_ReplaceAndLookup(t *testing.T) {
