@@ -7,10 +7,6 @@ import (
 	"strings"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/archive"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/asset"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/plugin"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/sig"
 )
 
 // Matcher matches a PropertyValue in diff assertions.
@@ -154,87 +150,6 @@ func unknownPropertyValue() resource.PropertyValue {
 	return resource.NewComputedProperty(resource.Computed{
 		Element: resource.NewStringProperty(""),
 	})
-}
-
-func decodePropertyMap(m map[string]any) resource.PropertyMap {
-	out := make(resource.PropertyMap, len(m))
-	for k, v := range m {
-		out[resource.PropertyKey(k)] = decodePropertyValue(v)
-	}
-	return out
-}
-
-func decodePropertyValue(v any) resource.PropertyValue {
-	return resource.NewPropertyValueRepl(v, nil, decodeWireValue)
-}
-
-func decodeWireValue(v any) (resource.PropertyValue, bool) {
-	if pv, ok := decodeJSONNumber(v); ok {
-		return pv, true
-	}
-	switch val := v.(type) {
-	case string:
-		if val == plugin.UnknownStringValue {
-			return unknownPropertyValue(), true
-		}
-	case map[string]any:
-		if sigVal, ok := val[sig.Key].(string); ok {
-			switch sigVal {
-			case sig.Secret:
-				if plaintext, ok := val["plaintext"].(string); ok {
-					return resource.MakeSecret(decodeSecretPlaintext(plaintext)), true
-				}
-				if inner, hasVal := val["value"]; hasVal {
-					return resource.MakeSecret(decodePropertyValue(inner)), true
-				}
-				return resource.MakeSecret(resource.NewStringProperty("[secret]")), true
-			case sig.OutputValue:
-				isSecret, _ := val["secret"].(bool)
-				elem := unknownPropertyValue()
-				if inner, hasVal := val["value"]; hasVal {
-					elem = decodePropertyValue(inner)
-				}
-				if isSecret {
-					return resource.MakeSecret(elem), true
-				}
-				return elem, true
-			case sig.AssetSig:
-				if a, ok, err := asset.Deserialize(val); err == nil && ok {
-					return resource.NewAssetProperty(a), true
-				}
-			case sig.ArchiveSig:
-				if a, ok, err := archive.Deserialize(val); err == nil && ok {
-					return resource.NewArchiveProperty(a), true
-				}
-			case sig.ResourceReference:
-				if urnStr, ok := val["urn"].(string); ok {
-					urn := resource.URN(urnStr)
-					pkgVer, _ := val["packageVersion"].(string)
-					ref := resource.ResourceReference{
-						URN:            urn,
-						PackageVersion: pkgVer,
-					}
-					if urn.IsValid() {
-						ref.Name = urn.Name()
-						ref.Type = string(urn.Type())
-					}
-					if rawID, hasID := val["id"]; hasID {
-						ref.ID = decodePropertyValue(rawID)
-					}
-					return resource.NewResourceReferenceProperty(ref), true
-				}
-			}
-		}
-	}
-	return resource.PropertyValue{}, false
-}
-
-func decodeSecretPlaintext(plaintext string) resource.PropertyValue {
-	var decoded any
-	if err := json.Unmarshal([]byte(plaintext), &decoded); err == nil {
-		return decodePropertyValue(decoded)
-	}
-	return resource.NewStringProperty(plaintext)
 }
 
 func decodeJSONNumber(v any) (resource.PropertyValue, bool) {

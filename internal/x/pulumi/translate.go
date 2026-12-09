@@ -1,4 +1,18 @@
-package plandiff
+// Copyright 2025, Pulumi Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package pulumi
 
 import (
 	"cmp"
@@ -22,12 +36,12 @@ import (
 func TranslateStep(md apitype.StepEventMetadata, refresh bool) (*resource.ObjectDiff, []resource.PropertyPath) {
 	var oldInputs, oldOutputs, newInputs, newOutputs resource.PropertyMap
 	if md.Old != nil {
-		oldInputs = decodePropertyMap(md.Old.Inputs)
-		oldOutputs = decodePropertyMap(md.Old.Outputs)
+		oldInputs = DecodePropertyMap(md.Old.Inputs)
+		oldOutputs = DecodePropertyMap(md.Old.Outputs)
 	}
 	if md.New != nil {
-		newInputs = decodePropertyMap(md.New.Inputs)
-		newOutputs = decodePropertyMap(md.New.Outputs)
+		newInputs = DecodePropertyMap(md.New.Inputs)
+		newOutputs = DecodePropertyMap(md.New.Outputs)
 	}
 
 	var hiddenPaths []resource.PropertyPath
@@ -171,7 +185,7 @@ func valueOrUnknown(v resource.PropertyValue, exists bool) resource.PropertyValu
 	if exists {
 		return v
 	}
-	return unknownPropertyValue()
+	return UnknownPropertyValue()
 }
 
 func addDiff(
