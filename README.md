@@ -80,6 +80,35 @@ pt := pulumitest.NewPulumiTest(t, "path-to-a-pulumi-program-dir",
   opttest.AttachProviderServer("my-provider-name", factoryWithReplay))
 ```
 
+## Golden RPC Replay Trace Tests
+
+The `rpctrace` module provides a higher-level API for testing selected provider
+RPCs from recorded gRPC logs. A replay trace pins the recorded request as the
+test input and the recorded response as the expectation, then replays the
+selected calls against the current provider implementation.
+
+This is useful for provider-owned behavior that lives in non-mutating methods
+such as `CheckConfig`, `DiffConfig`, `Configure`, `Check`, and `Diff`.
+Request and response selectors use Pulumi `property.Path` syntax over decoded
+JSON, while `DetailedDiffKind` and `DetailedDiffAbsent` treat their argument as
+a literal provider property path key in `response.detailedDiff`.
+
+```go
+trace := rpctrace.Load(t, "testdata/replay/my-case/grpc.json").
+    OnlyMethods(grpclog.Configure, grpclog.Diff)
+
+diff := trace.ForURN("urn:pulumi:test::proj::pkg:index:Thing::res").Diff()
+diff.OldInputs("region").Equals("us-east-1")
+diff.News("region").Equals("us-west-1")
+diff.DetailedDiffKind("__meta").Equals("UPDATE_REPLACE")
+
+trace.Replay(providerServer)
+```
+
+By default, `rpctrace` refuses to replay methods that commonly read from or
+mutate external systems, such as `Read`, `Invoke`, `Create`, `Update`, and
+`Delete`.
+
 ## Other Modules
 
 The `providers` module provides additional utilities for `pulumitest` when building providers:
@@ -96,3 +125,5 @@ The `grpclog` module contains types and functions for reading, querying and writ
 
 The `replay` module has methods for exercising specific provider gRPC methods directly and from existing log files.
 
+The `rpctrace` module has methods for loading, selecting, asserting, and
+replaying selected provider RPC calls from existing gRPC logs.
