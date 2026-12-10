@@ -31,7 +31,7 @@ trace, not a full Pulumi engine transcript.
 - Make the fixture's role explicit: request assertions validate the recorded
   scenario, response assertions validate the recorded oracle, and replay checks
   the current provider against that pinned input and expected output.
-- Support unstable values through generic JSON-path transforms and pattern
+- Support unstable values through generic property-path transforms and pattern
   matching instead of forcing strict byte-for-byte equality.
 - Keep provider-specific fixture acquisition, credentials, and normalization
   outside the generic library.
@@ -339,8 +339,8 @@ three ways:
 
 The generic API should not know that a field is an AWS account ID, an access
 key, a generated name, or a region derived from local environment. It should
-provide generic JSON-path transforms that downstream packages can compose, while
-keeping provider-specific request rewriting in provider repositories.
+provide generic property-path transforms that downstream packages can compose,
+while keeping provider-specific request rewriting in provider repositories.
 
 Generic transforms:
 
@@ -350,13 +350,17 @@ type EntryTransform func(Entry) (Entry, error)
 func (tr *Trace) Transform(transforms ...EntryTransform) *Trace
 
 func ReplaceRequest(path string, value any) EntryTransform
-func WildcardResponse(path string) EntryTransform
+func SetRequest(path string, value any) EntryTransform
+func RemoveRequest(path string) EntryTransform
 func ReplaceResponse(path string, value any) EntryTransform
+func SetResponse(path string, value any) EntryTransform
+func RemoveResponse(path string) EntryTransform
+func WildcardResponse(path string) EntryTransform
 ```
 
 Request transforms are replay input transforms. They must produce a valid
-provider request. The generic package should not provide request-side wildcard,
-redact, or delete transforms because those are likely to corrupt replay input.
+provider request. The generic package should not provide request-side wildcard
+or redact transforms because those are likely to corrupt replay input.
 Provider-specific request transforms, such as replacing recorded cloud
 credentials with valid test credentials plus skip-validation flags, should live
 in provider repositories.
@@ -501,7 +505,7 @@ Good upstream candidates:
 - Replay of selected safe calls through existing `replay` machinery.
 - Explicit opt-in for replaying `Read`, `Invoke`, or mutating methods.
 - Generic safe fixture writing.
-- Generic JSON-path transforms that do not corrupt replay input.
+- Generic property-path transforms that do not corrupt replay input.
 
 Provider-local responsibilities:
 
@@ -536,8 +540,8 @@ Slice 2 should add fixture maintenance helpers:
 2. Sanitize writes by default, with explicit unsafe opt-out.
 3. Add explicit `AllowRead`, `AllowInvoke`, and `AllowSideEffects` replay
    options.
-4. Add a small set of pure generic JSON-path transforms, limited to replay-valid
-   request replacement and response expectation updates.
+4. Add a small set of pure generic property-path transforms, limited to
+   replay-valid request replacement and response expectation updates.
 
 Slice 3 should migrate a real provider consumer:
 

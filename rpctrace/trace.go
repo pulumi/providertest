@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/pulumi/providertest/grpclog"
+	"github.com/pulumi/providertest/pulumitest/sanitize"
 	"github.com/pulumi/providertest/replay"
 	pulumirpc "github.com/pulumi/pulumi/sdk/v3/proto/go"
 	"github.com/stretchr/testify/require"
@@ -28,6 +30,24 @@ type Trace struct {
 	t       *testing.T
 	entries []Entry
 }
+
+// WriteOptions controls how Trace.WriteFile writes fixtures.
+type WriteOptions struct {
+	Overwrite    bool
+	SkipSanitize bool
+}
+
+// ReplayOption controls which provider RPCs Trace.Replay may execute.
+type ReplayOption func(*replayOptions)
+
+type replayOptions struct {
+	allowRead        bool
+	allowInvoke      bool
+	allowSideEffects bool
+}
+
+// EntryTransform returns a transformed copy of one trace entry.
+type EntryTransform func(Entry) (Entry, error)
 
 // Load reads a provider RPC trace from path.
 func Load(t *testing.T, path string) *Trace {
@@ -139,11 +159,66 @@ func (tr *Trace) Entries() []Entry {
 	return cloneEntries(tr.entries)
 }
 
-// Replay replays the selected non-mutating provider calls against server.
-func (tr *Trace) Replay(server pulumirpc.ResourceProviderServer) {
+// Transform returns a trace with transforms applied to copies of the selected entries.
+func (tr *Trace) Transform(transforms ...EntryTransform) *Trace {
 	tr.t.Helper()
 
-	require.NoError(tr.t, validateReplayable(tr.entries))
+	entries := cloneEntries(tr.entries)
+	for i, entry := range entries {
+		var err error
+		for _, transform := range transforms {
+			entry, err = transform(cloneEntry(entry))
+			require.NoError(tr.t, err)
+		}
+		entries[i] = cloneEntry(entry)
+	}
+	return &Trace{t: tr.t, entries: entries}
+}
+
+// WriteFile writes the selected trace as canonical newline-delimited JSON.
+// Writes are sanitized by default and refuse to overwrite existing files unless
+// opts.Overwrite is true.
+func (tr *Trace) WriteFile(path string, opts WriteOptions) {
+	tr.t.Helper()
+
+	require.NoError(tr.t, validateWriteFile(path, opts))
+	entries := cloneEntries(tr.entries)
+	if !opts.SkipSanitize {
+		for i := range entries {
+			entries[i].Request = sanitize.SanitizeSecretsInGrpcLog(entries[i].Request)
+			entries[i].Response = sanitize.SanitizeSecretsInGrpcLog(entries[i].Response)
+		}
+	}
+	bytes, err := marshalEntries(entries)
+	require.NoError(tr.t, err)
+	require.NoError(tr.t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(tr.t, os.WriteFile(path, bytes, 0o600))
+}
+
+func validateWriteFile(path string, opts WriteOptions) error {
+	if opts.Overwrite {
+		return nil
+	}
+	_, err := os.Stat(path)
+	switch {
+	case err == nil:
+		return fmt.Errorf("rpctrace: refusing to overwrite existing fixture %s", path)
+	case os.IsNotExist(err):
+		return nil
+	default:
+		return err
+	}
+}
+
+// Replay replays the selected non-mutating provider calls against server.
+func (tr *Trace) Replay(server pulumirpc.ResourceProviderServer, opts ...ReplayOption) {
+	tr.t.Helper()
+
+	options := replayOptions{}
+	for _, opt := range opts {
+		opt(&options)
+	}
+	require.NoError(tr.t, validateReplayable(tr.entries, options))
 	for _, entry := range tr.entries {
 		bytes, err := json.Marshal(entry)
 		require.NoError(tr.t, err)
@@ -151,19 +226,40 @@ func (tr *Trace) Replay(server pulumirpc.ResourceProviderServer) {
 	}
 }
 
-func validateReplayable(entries []Entry) error {
+// AllowRead allows Trace.Replay to execute Read RPCs.
+func AllowRead() ReplayOption {
+	return func(opts *replayOptions) {
+		opts.allowRead = true
+	}
+}
+
+// AllowInvoke allows Trace.Replay to execute Invoke RPCs.
+func AllowInvoke() ReplayOption {
+	return func(opts *replayOptions) {
+		opts.allowInvoke = true
+	}
+}
+
+// AllowSideEffects allows Trace.Replay to execute Create, Update, and Delete RPCs.
+func AllowSideEffects() ReplayOption {
+	return func(opts *replayOptions) {
+		opts.allowSideEffects = true
+	}
+}
+
+func validateReplayable(entries []Entry, opts replayOptions) error {
 	if len(entries) == 0 {
 		return errors.New("rpctrace: no entries selected for replay")
 	}
 	for _, entry := range entries {
-		if !isReplayAllowed(entry.Method) {
+		if !isReplayAllowed(entry.Method, opts) {
 			return fmt.Errorf("rpctrace: replay of method %s is not allowed by default", entry.Method)
 		}
 	}
 	return nil
 }
 
-func isReplayAllowed(method string) bool {
+func isReplayAllowed(method string, opts replayOptions) bool {
 	switch method {
 	case string(grpclog.CheckConfig),
 		string(grpclog.DiffConfig),
@@ -171,9 +267,32 @@ func isReplayAllowed(method string) bool {
 		string(grpclog.Check),
 		string(grpclog.Diff):
 		return true
+	case string(grpclog.Read):
+		return opts.allowRead
+	case string(grpclog.Invoke):
+		return opts.allowInvoke
+	case string(grpclog.Create),
+		string(grpclog.Update),
+		string(grpclog.Delete):
+		return opts.allowSideEffects
 	default:
 		return false
 	}
+}
+
+func marshalEntries(entries []Entry) ([]byte, error) {
+	var bytes []byte
+	for i, entry := range entries {
+		entryBytes, err := json.Marshal(entry)
+		if err != nil {
+			return nil, err
+		}
+		bytes = append(bytes, entryBytes...)
+		if i < len(entries)-1 {
+			bytes = append(bytes, '\n')
+		}
+	}
+	return bytes, nil
 }
 
 func cloneEntries(entries []Entry) []Entry {
