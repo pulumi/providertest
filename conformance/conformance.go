@@ -3,10 +3,14 @@ package conformance
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/pulumi/providertest/providers"
 	"github.com/pulumi/providertest/pulumitest"
 	"github.com/pulumi/providertest/pulumitest/assertrefresh"
+	"github.com/pulumi/providertest/pulumitest/opttest"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/plugin"
@@ -14,22 +18,48 @@ import (
 )
 
 type ProviderResourceConformance struct {
-	test         *pulumitest.PulumiTest
+	program      []byte
 	resourceName string
+	provider     Provider
 }
 
-func NewResourceConformanceTest(pt *pulumitest.PulumiTest, name string) *ProviderResourceConformance {
+// Abstraction of the Provider opttest.Options.
+type Provider struct {
+	option opttest.Option
+}
+
+func ProviderPlugin(name, version string) Provider {
+	return Provider{option: opttest.AttachDownloadedPlugin(name, version)}
+}
+
+func ProviderBinary(name, path string) Provider {
+	return Provider{option: opttest.AttachProviderBinary(name, path)}
+}
+
+func ProviderServer(name string, factory providers.ResourceProviderServerFactory) Provider {
+	return Provider{option: opttest.AttachProviderServer(name, factory)}
+}
+
+func NewResourceConformanceTest(program []byte, name string, provider Provider) *ProviderResourceConformance {
 	return &ProviderResourceConformance{
-		test:         pt,
 		resourceName: name,
+		program:      program,
+		provider:     provider,
 	}
 }
 
 func (c *ProviderResourceConformance) AssertCreate(t *testing.T) {
 	fmt.Println("This resource creates.")
 
-	/// create resource
-	c.test.Up(t)
+	// Make the test
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), c.program, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pt := pulumitest.NewPulumiTest(t, dir, c.provider.option)
+
+	// create resource
+	pt.Up(t)
 
 	// get resource properties from program
 	var program struct {
@@ -37,7 +67,7 @@ func (c *ProviderResourceConformance) AssertCreate(t *testing.T) {
 			Properties map[string]any `yaml:"properties"`
 		} `yaml:"resources"`
 	}
-	programString := c.test.ReadPulumiYaml(t)
+	programString := pt.ReadPulumiYaml(t)
 
 	err := yaml.Unmarshal([]byte(programString), &program)
 
@@ -54,7 +84,7 @@ func (c *ProviderResourceConformance) AssertCreate(t *testing.T) {
 	// get state from stack export
 
 	var deployment apitype.DeploymentV3
-	state := c.test.ExportStack(t)
+	state := pt.ExportStack(t)
 	err = json.Unmarshal(state.Deployment, &deployment)
 	if err != nil {
 		t.Fatalf("could not unmarshal state: %v", err)
@@ -71,6 +101,8 @@ func (c *ProviderResourceConformance) AssertCreate(t *testing.T) {
 	}
 
 	stateOutputs := resource.NewPropertyMapFromMap(stateResource.Outputs)
+
+	// pulumi preview diff assertions are probably better than low-level diff. Use engine structured pulumi preview diff to assert over specifics.
 
 	// Compare program Properties with state Outputs to show that program Properties landed in state
 	diff := programProperties.Diff(stateOutputs)
@@ -93,7 +125,7 @@ func (c *ProviderResourceConformance) AssertCreate(t *testing.T) {
 	}
 
 	// A Read should show no changes. There's a helper for this already.
-	refresh := c.test.Refresh(t)
+	refresh := pt.Refresh(t)
 	assertrefresh.HasNoChanges(t, refresh)
 
 }

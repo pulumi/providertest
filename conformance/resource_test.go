@@ -3,12 +3,7 @@ package conformance
 // Note: This file is an example of how one would run the conformance test in conformance/conformance.go.
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
-
-	"github.com/pulumi/providertest/pulumitest"
-	"github.com/pulumi/providertest/pulumitest/opttest"
 )
 
 const configMapProgram = `name: conformance
@@ -22,16 +17,8 @@ resources:
 `
 
 func TestConfigMapConformance(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), []byte(configMapProgram), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
-	pt := pulumitest.NewPulumiTest(t, dir,
-		opttest.AttachDownloadedPlugin("kubernetes", "4.34.3"),
-	)
-
-	conformance := NewResourceConformanceTest(pt, "my-config-map")
+	conformance := NewResourceConformanceTest([]byte(configMapProgram), "my-config-map", ProviderPlugin("kubernetes", "4.34.3"))
 
 	t.Run("Basic Create works", func(t *testing.T) {
 		conformance.AssertCreate(t)
@@ -51,16 +38,8 @@ resources:
 `
 
 func TestRandomStringConformance(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), []byte(randomStringProgram), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
-	pt := pulumitest.NewPulumiTest(t, dir,
-		opttest.AttachDownloadedPlugin("random", "4.21.1"),
-	)
-
-	conformance := NewResourceConformanceTest(pt, "my-string")
+	conformance := NewResourceConformanceTest([]byte(randomStringProgram), "my-string", ProviderPlugin("random", "4.21.1"))
 
 	t.Run("Basic Create works", func(t *testing.T) {
 		conformance.AssertCreate(t)
