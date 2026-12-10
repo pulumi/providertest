@@ -9,12 +9,11 @@ import (
 
 	"github.com/pulumi/providertest/providers"
 	"github.com/pulumi/providertest/pulumitest"
-	"github.com/pulumi/providertest/pulumitest/assertrefresh"
+	"github.com/pulumi/providertest/pulumitest/assertdiff"
 	"github.com/pulumi/providertest/pulumitest/opttest"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/plugin"
-	"gopkg.in/yaml.v3"
 )
 
 type ProviderResourceConformance struct {
@@ -61,31 +60,10 @@ func (c *ProviderResourceConformance) AssertCreate(t *testing.T) {
 	// create resource
 	pt.Up(t)
 
-	// get resource properties from program
-	var program struct {
-		Resources map[string]struct {
-			Properties map[string]any `yaml:"properties"`
-		} `yaml:"resources"`
-	}
-	programString := pt.ReadPulumiYaml(t)
-
-	err := yaml.Unmarshal([]byte(programString), &program)
-
-	if err != nil {
-		t.Fatalf("could not parse Pulumi.yaml: %v", err)
-	}
-
-	programResource, ok := program.Resources[c.resourceName]
-	if !ok {
-		t.Fatalf("Pulumi.yaml has no resource named %s", c.resourceName)
-	}
-	programProperties := resource.NewPropertyMapFromMap(programResource.Properties)
-
 	// get state from stack export
-
 	var deployment apitype.DeploymentV3
 	state := pt.ExportStack(t)
-	err = json.Unmarshal(state.Deployment, &deployment)
+	err := json.Unmarshal(state.Deployment, &deployment)
 	if err != nil {
 		t.Fatalf("could not unmarshal state: %v", err)
 	}
@@ -100,34 +78,29 @@ func (c *ProviderResourceConformance) AssertCreate(t *testing.T) {
 		t.Fatalf("state file shows no resource named %s", c.resourceName)
 	}
 
+	stateInputs := resource.NewPropertyMapFromMap(stateResource.Inputs)
 	stateOutputs := resource.NewPropertyMapFromMap(stateResource.Outputs)
-
-	// pulumi preview diff assertions are probably better than low-level diff. Use engine structured pulumi preview diff to assert over specifics.
-
-	// Compare program Properties with state Outputs to show that program Properties landed in state
-	diff := programProperties.Diff(stateOutputs)
+	
+	// Compare Inputs with Outputs to catch missing fields
+	diff := stateInputs.Diff(stateOutputs)
 	for path, change := range plugin.NewDetailedDiffFromObjectDiff(diff, false) {
-		propertyPath, err := resource.ParsePropertyPath(path)
-		if err != nil {
-			t.Fatalf("could not parse path %s: %v", path, err)
-		}
-
-		programValue, _ := propertyPath.Get(resource.NewObjectProperty(programProperties))
-		outputValue, _ := propertyPath.Get(resource.NewObjectProperty(stateOutputs))
-
-		switch change.Kind {
-		case plugin.DiffDelete:
-			t.Errorf("program set %s to %v, but %s does not exist in state after pulumi up", path, programValue, path)
-		case plugin.DiffUpdate:
-			//This could be the API reformatting the value, so we log
-			t.Logf("program set %s to %v, but in the state, %s has value %v instead", path, programValue, path, outputValue)
+		if change.Kind == plugin.DiffDelete {
+			propertyPath, err := resource.ParsePropertyPath(path)
+			if err != nil {
+				t.Fatalf("could not parse path %s: %v", path, err)
+			}
+			inputValue, _ := propertyPath.Get(resource.NewObjectProperty(stateInputs))
+			t.Errorf("inputs set %s to %v, but %s does not exist in outputs after pulumi up", path, inputValue, path)
 		}
 	}
 
-	// A Read should show no changes. There's a helper for this already.
-	refresh := pt.Refresh(t)
-	assertrefresh.HasNoChanges(t, refresh)
+	// A preview should show no changes. LastDiff displays detailed changes.
+	pt.Preview(t)
+	assertdiff.ResourceUnchanged(t, pt.LastDiff(), c.resourceName)
 
+	// A Read should show no changes.
+	pt.Refresh(t)
+	assertdiff.ResourceUnchanged(t, pt.LastDiff(), c.resourceName)
 }
 
 func (c *ProviderResourceConformance) AssertDiff(t *testing.T) {
