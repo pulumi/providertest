@@ -1,6 +1,6 @@
 package conformance
 
-// Note: This file is an example of how one would run the conformance test in conformance/resource.go.
+// Note: This file is an example of how one would run the conformance test in conformance/conformance.go.
 
 import (
 	"os"
@@ -38,5 +38,31 @@ func TestConfigMapConformance(t *testing.T) {
 	})
 	t.Run("diffshows changes", func(t *testing.T) {
 		conformance.AssertDiff(t)
+	})
+}
+
+const randomStringProgram = `name: conformance
+runtime: yaml
+resources:
+  my-string:
+    type: random:index:RandomString
+    properties:
+      length: 16
+`
+
+func TestRandomStringConformance(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), []byte(randomStringProgram), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pt := pulumitest.NewPulumiTest(t, dir,
+		opttest.AttachDownloadedPlugin("random", "4.21.1"),
+	)
+
+	conformance := NewResourceConformanceTest(pt, "my-string")
+
+	t.Run("Basic Create works", func(t *testing.T) {
+		conformance.AssertCreate(t)
 	})
 }
