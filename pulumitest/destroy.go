@@ -2,7 +2,9 @@ package pulumitest
 
 import (
 	"fmt"
+	"slices"
 
+	"github.com/pulumi/providertest/pulumitest/plandiff"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optdestroy"
 )
@@ -24,17 +26,21 @@ func (pt *PulumiTest) DestroyErr(t PT, opts ...optdestroy.Option) (auto.DestroyR
 	t.Helper()
 
 	t.Log("destroying")
+	pt.SetLastDiff(nil)
 	if pt.currentStack == nil {
 		return auto.DestroyResult{}, fmt.Errorf("no current stack")
 	}
 	if !pt.options.DisableGrpcLog {
 		pt.ClearGrpcLog(t)
 	}
+	collector := newEventCollector()
+	destroyOpts := append(slices.Clone(opts), appendDestroyEventStream{ch: collector.ch})
 	var result auto.DestroyResult
 	err := pt.withProviders(t, pt.currentStack, func() error {
 		var destroyErr error
-		result, destroyErr = pt.currentStack.Destroy(pt.ctx, opts...)
+		result, destroyErr = pt.currentStack.Destroy(pt.ctx, destroyOpts...)
 		return destroyErr
 	})
+	pt.recordLastDiff(plandiff.OpDestroy, collector, err)
 	return result, err
 }

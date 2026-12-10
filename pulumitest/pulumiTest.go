@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/pulumi/providertest/providers"
 	"github.com/pulumi/providertest/pulumitest/opttest"
+	"github.com/pulumi/providertest/pulumitest/plandiff"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
 )
 
@@ -20,6 +22,9 @@ type PulumiTest struct {
 	workingDir   string
 	options      *opttest.Options
 	currentStack *auto.Stack
+
+	lastDiffMu sync.RWMutex
+	lastDiff   *plandiff.PlanDiff
 }
 
 // NewPulumiTest creates a new PulumiTest instance.

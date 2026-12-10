@@ -231,7 +231,45 @@ The behavior of pulumitest can be adjusted through use of certain environment va
 
 ## Asserts
 
-The `assertup` and `assertpreview` modules contain a selection of functions for asserting on the results of the automation API:
+### User-Facing Diff Assertions (Recommended)
+
+Every `Preview`, `Up`, `Refresh`, `Destroy`, and `PreviewProviderUpgrade` call automatically captures the Pulumi engine event stream and exposes the translated user-facing diff via `pt.LastDiff()`. Each call to `pt.LastDiff()` returns an immutable `*plandiff.PlanDiff` snapshot, so you can save it across subsequent operations.
+
+Use `pulumitest/assertdiff` with `pulumitest/plandiff` to assert on no-op previews/updates or exact property diffs without parsing stdout:
+
+```go
+// 1. Assert no user-facing diff
+pt.Preview(t)
+assertdiff.HasNoChanges(t, pt.LastDiff())
+assertdiff.ResourceUnchanged(t, pt.LastDiff(), "myBucket")
+assertdiff.PropertyUnchanged(t, pt.LastDiff(), "myBucket", "tagsAll")
+
+// 2. Save a preview diff snapshot before running Up
+pt.Preview(t)
+previewDiff := pt.LastDiff()
+pt.Up(t) // overwrites pt.LastDiff(), leaving previewDiff intact
+
+// 3. Assert exact property diffs (catches both missing and unexpected diffs)
+assertdiff.HasExactPropertyDiffs(t, previewDiff, "myBucket", plandiff.Expect{
+    Adds: map[string]any{
+        "tags.team": "infra",
+    },
+    Updates: map[string]plandiff.Change{
+        "tags.env": {Old: "dev", New: "prod"},
+        "arn":      {Old: "old-arn", New: plandiff.Unknown()},
+    },
+})
+
+// 4. Works with PreviewProviderUpgrade as well
+providertest.PreviewProviderUpgrade(t, pt, "aws", "7.0.0")
+assertdiff.HasNoChanges(t, pt.LastDiff())
+```
+
+> **Note on secrets:** Pulumi's engine event stream always blinds secret values (`[secret]`), so use `plandiff.Secret()` when asserting on secret properties. Because blinded old and new secret values decode identically, secret-only changes without a provider `DetailedDiff` (such as changed secret stack outputs) report no property diff.
+
+### Summary-Only Assertions
+
+The `assertup`, `assertpreview`, and `assertrefresh` modules assert on aggregate operation counts from the Automation API result:
 
 ```go
 assertup.HasNoDeletes(t, upResult)

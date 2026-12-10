@@ -2,7 +2,9 @@ package pulumitest
 
 import (
 	"fmt"
+	"slices"
 
+	"github.com/pulumi/providertest/pulumitest/plandiff"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optrefresh"
 )
@@ -24,17 +26,21 @@ func (pt *PulumiTest) RefreshErr(t PT, opts ...optrefresh.Option) (auto.RefreshR
 	t.Helper()
 
 	t.Log("refreshing")
+	pt.SetLastDiff(nil)
 	if pt.currentStack == nil {
 		return auto.RefreshResult{}, fmt.Errorf("no current stack")
 	}
 	if !pt.options.DisableGrpcLog {
 		pt.ClearGrpcLog(t)
 	}
+	collector := newEventCollector()
+	refreshOpts := append(slices.Clone(opts), appendRefreshEventStream{ch: collector.ch})
 	var result auto.RefreshResult
 	err := pt.withProviders(t, pt.currentStack, func() error {
 		var refreshErr error
-		result, refreshErr = pt.currentStack.Refresh(pt.ctx, opts...)
+		result, refreshErr = pt.currentStack.Refresh(pt.ctx, refreshOpts...)
 		return refreshErr
 	})
+	pt.recordLastDiff(plandiff.OpRefresh, collector, err)
 	return result, err
 }

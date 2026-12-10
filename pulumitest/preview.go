@@ -2,7 +2,9 @@ package pulumitest
 
 import (
 	"fmt"
+	"slices"
 
+	"github.com/pulumi/providertest/pulumitest/plandiff"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optpreview"
 )
@@ -24,17 +26,21 @@ func (pt *PulumiTest) PreviewErr(t PT, opts ...optpreview.Option) (auto.PreviewR
 	t.Helper()
 
 	t.Log("previewing update")
+	pt.SetLastDiff(nil)
 	if pt.currentStack == nil {
 		return auto.PreviewResult{}, fmt.Errorf("no current stack")
 	}
 	if !pt.options.DisableGrpcLog {
 		pt.ClearGrpcLog(t)
 	}
+	collector := newEventCollector()
+	previewOpts := append(slices.Clone(opts), appendPreviewEventStream{ch: collector.ch})
 	var result auto.PreviewResult
 	err := pt.withProviders(t, pt.currentStack, func() error {
 		var previewErr error
-		result, previewErr = pt.currentStack.Preview(pt.ctx, opts...)
+		result, previewErr = pt.currentStack.Preview(pt.ctx, previewOpts...)
 		return previewErr
 	})
+	pt.recordLastDiff(plandiff.OpPreview, collector, err)
 	return result, err
 }

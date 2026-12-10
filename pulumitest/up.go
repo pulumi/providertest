@@ -2,7 +2,9 @@ package pulumitest
 
 import (
 	"fmt"
+	"slices"
 
+	"github.com/pulumi/providertest/pulumitest/plandiff"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
 )
@@ -24,17 +26,21 @@ func (pt *PulumiTest) UpErr(t PT, opts ...optup.Option) (auto.UpResult, error) {
 	t.Helper()
 
 	t.Log("deploying")
+	pt.SetLastDiff(nil)
 	if pt.currentStack == nil {
 		return auto.UpResult{}, fmt.Errorf("no current stack")
 	}
 	if !pt.options.DisableGrpcLog {
 		pt.ClearGrpcLog(t)
 	}
+	collector := newEventCollector()
+	upOpts := append(slices.Clone(opts), appendUpEventStream{ch: collector.ch})
 	var result auto.UpResult
 	err := pt.withProviders(t, pt.currentStack, func() error {
 		var upErr error
-		result, upErr = pt.currentStack.Up(pt.ctx, opts...)
+		result, upErr = pt.currentStack.Up(pt.ctx, upOpts...)
 		return upErr
 	})
+	pt.recordLastDiff(plandiff.OpUp, collector, err)
 	return result, err
 }

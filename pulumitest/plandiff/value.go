@@ -1,0 +1,138 @@
+package plandiff
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+)
+
+// Matcher matches a PropertyValue in diff assertions.
+type Matcher interface {
+	Match(v resource.PropertyValue) bool
+	Describe() string
+}
+
+type matcherFunc struct {
+	match    func(resource.PropertyValue) bool
+	describe string
+}
+
+func (m matcherFunc) Match(v resource.PropertyValue) bool {
+	return m.match(v)
+}
+
+func (m matcherFunc) Describe() string {
+	return m.describe
+}
+
+// Any matches any PropertyValue (including null, unknown, or secret).
+func Any() Matcher {
+	return matcherFunc{
+		match:    func(resource.PropertyValue) bool { return true },
+		describe: "<any>",
+	}
+}
+
+// Unknown matches computed/unknown preview values.
+func Unknown() Matcher {
+	return matcherFunc{
+		match:    IsUnknown,
+		describe: "[computed]",
+	}
+}
+
+// Secret matches secret values regardless of their inner value.
+func Secret() Matcher {
+	return matcherFunc{
+		match:    IsSecret,
+		describe: "[secret]",
+	}
+}
+
+// IsUnknown reports whether v represents a computed/unknown preview value.
+func IsUnknown(v resource.PropertyValue) bool {
+	return v.IsComputed() || (v.IsOutput() && !v.OutputValue().Known)
+}
+
+// IsSecret reports whether v is a secret value.
+func IsSecret(v resource.PropertyValue) bool {
+	return v.IsSecret() || (v.IsOutput() && v.OutputValue().Secret)
+}
+
+// MatchesValue compares an actual PropertyValue against an expected Go value,
+// resource.PropertyValue, or Matcher.
+func MatchesValue(actual resource.PropertyValue, expected any) bool {
+	if m, ok := expected.(Matcher); ok {
+		return m.Match(actual)
+	}
+	if pv, ok := expected.(resource.PropertyValue); ok {
+		return actual.DeepEquals(pv)
+	}
+	want := goValueToPropertyValue(expected)
+	return actual.DeepEquals(want)
+}
+
+// FormatValue returns a deterministic, secret-safe string representation of v.
+func FormatValue(v resource.PropertyValue) string {
+	switch {
+	case IsSecret(v):
+		return "[secret]"
+	case IsUnknown(v):
+		return "[computed]"
+	case v.IsOutput():
+		return FormatValue(v.OutputValue().Element)
+	case v.IsNull():
+		return "null"
+	case v.IsBool():
+		return strconv.FormatBool(v.BoolValue())
+	case v.IsNumber():
+		return strconv.FormatFloat(v.NumberValue(), 'g', -1, 64)
+	case v.IsString():
+		return strconv.Quote(v.StringValue())
+	case v.IsArray():
+		arr := v.ArrayValue()
+		parts := make([]string, len(arr))
+		for i, elem := range arr {
+			parts[i] = FormatValue(elem)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case v.IsObject():
+		obj := v.ObjectValue()
+		keys := obj.StableKeys()
+		parts := make([]string, len(keys))
+		for i, k := range keys {
+			parts[i] = fmt.Sprintf("%s: %s", k, FormatValue(obj[k]))
+		}
+		return "{" + strings.Join(parts, ", ") + "}"
+	default:
+		return v.RedactSecrets()
+	}
+}
+
+// FormatExpected returns a human-readable string for an expected value or Matcher.
+func FormatExpected(expected any) string {
+	if m, ok := expected.(Matcher); ok {
+		return m.Describe()
+	}
+	if pv, ok := expected.(resource.PropertyValue); ok {
+		return FormatValue(pv)
+	}
+	return FormatValue(goValueToPropertyValue(expected))
+}
+
+func decodeJSONNumber(v any) (resource.PropertyValue, bool) {
+	if n, ok := v.(json.Number); ok {
+		if f, err := n.Float64(); err == nil {
+			return resource.NewNumberProperty(f), true
+		}
+		return resource.NewStringProperty(n.String()), true
+	}
+	return resource.PropertyValue{}, false
+}
+
+func goValueToPropertyValue(v any) resource.PropertyValue {
+	return resource.NewPropertyValueRepl(v, nil, decodeJSONNumber)
+}
