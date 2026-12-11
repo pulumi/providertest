@@ -16,7 +16,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/plugin"
 )
 
-type ProviderResourceConformance struct {
+type ResourceTest struct {
 	program      []byte
 	resourceName string
 	provider     Provider
@@ -39,15 +39,18 @@ func ProviderServer(name string, factory providers.ResourceProviderServerFactory
 	return Provider{option: opttest.AttachProviderServer(name, factory)}
 }
 
-func NewResourceConformanceTest(program []byte, name string, provider Provider) *ProviderResourceConformance {
-	return &ProviderResourceConformance{
+func NewResourceTest(program []byte, name string, provider Provider) *ResourceTest {
+	if provider.option == nil {
+		panic("conformance: no provider: create it with ProviderPlugin, ProviderBinary, or ProviderServer")
+	}
+	return &ResourceTest{
 		resourceName: name,
 		program:      program,
 		provider:     provider,
 	}
 }
 
-func (c *ProviderResourceConformance) AssertCreate(t *testing.T) {
+func (c *ResourceTest) AssertCreate(t *testing.T) {
 	fmt.Println("This resource creates.")
 
 	// Make the test
@@ -80,7 +83,7 @@ func (c *ProviderResourceConformance) AssertCreate(t *testing.T) {
 
 	stateInputs := resource.NewPropertyMapFromMap(stateResource.Inputs)
 	stateOutputs := resource.NewPropertyMapFromMap(stateResource.Outputs)
-	
+
 	// Compare Inputs with Outputs to catch missing fields
 	diff := stateInputs.Diff(stateOutputs)
 	for path, change := range plugin.NewDetailedDiffFromObjectDiff(diff, false) {
@@ -103,6 +106,6 @@ func (c *ProviderResourceConformance) AssertCreate(t *testing.T) {
 	assertdiff.ResourceUnchanged(t, pt.LastDiff(), c.resourceName)
 }
 
-func (c *ProviderResourceConformance) AssertDiff(t *testing.T) {
+func (c *ResourceTest) AssertDiff(t *testing.T) {
 	fmt.Println("This resource diffs.")
 }

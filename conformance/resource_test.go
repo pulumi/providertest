@@ -18,7 +18,7 @@ resources:
 
 func TestConfigMapConformance(t *testing.T) {
 
-	conformance := NewResourceConformanceTest([]byte(configMapProgram), "my-config-map", ProviderPlugin("kubernetes", "4.34.3"))
+	conformance := NewResourceTest([]byte(configMapProgram), "my-config-map", ProviderPlugin("kubernetes", "4.34.3"))
 
 	t.Run("Basic Create works", func(t *testing.T) {
 		conformance.AssertCreate(t)
@@ -39,7 +39,7 @@ resources:
 
 func TestRandomStringConformance(t *testing.T) {
 
-	conformance := NewResourceConformanceTest([]byte(randomStringProgram), "my-string", ProviderPlugin("random", "4.21.1"))
+	conformance := NewResourceTest([]byte(randomStringProgram), "my-string", ProviderPlugin("random", "4.21.1"))
 
 	t.Run("Basic Create works", func(t *testing.T) {
 		conformance.AssertCreate(t)
