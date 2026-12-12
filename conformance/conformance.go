@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/pulumi/providertest/internal/x/pulumi"
 	"github.com/pulumi/providertest/providers"
 	"github.com/pulumi/providertest/pulumitest"
 	"github.com/pulumi/providertest/pulumitest/assertdiff"
@@ -81,19 +82,27 @@ func (c *ResourceTest) AssertCreate(t *testing.T) {
 		t.Fatalf("state file shows no resource named %s", c.resourceName)
 	}
 
-	stateInputs := resource.NewPropertyMapFromMap(stateResource.Inputs)
-	stateOutputs := resource.NewPropertyMapFromMap(stateResource.Outputs)
+	stateInputs := pulumi.DecodePropertyMap(stateResource.Inputs)
+	stateOutputs := pulumi.DecodePropertyMap(stateResource.Outputs)
 
-	// Compare Inputs with Outputs to catch missing fields
+	// Compare Inputs with Outputs to catch missing fields and leaked secrets
 	diff := stateInputs.Diff(stateOutputs)
 	for path, change := range plugin.NewDetailedDiffFromObjectDiff(diff, false) {
-		if change.Kind == plugin.DiffDelete {
-			propertyPath, err := resource.ParsePropertyPath(path)
-			if err != nil {
-				t.Fatalf("could not parse path %s: %v", path, err)
-			}
-			inputValue, _ := propertyPath.Get(resource.NewObjectProperty(stateInputs))
+		propertyPath, err := resource.ParsePropertyPath(path)
+		if err != nil {
+			t.Fatalf("could not parse path %s: %v", path, err)
+		}
+		inputValue, _ := propertyPath.Get(resource.NewObjectProperty(stateInputs))
+		outputValue, _ := propertyPath.Get(resource.NewObjectProperty(stateOutputs))
+
+		switch change.Kind {
+		case plugin.DiffDelete:
 			t.Errorf("inputs set %s to %v, but %s does not exist in outputs after pulumi up", path, inputValue, path)
+
+		case plugin.DiffUpdate:
+			if inputValue.IsSecret() && !outputValue.IsSecret() {
+				t.Errorf("input %s is secret, but output %s is not secret", path, path)
+			}
 		}
 	}
 

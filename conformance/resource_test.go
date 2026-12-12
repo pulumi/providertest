@@ -13,7 +13,8 @@ resources:
     type: kubernetes:core/v1:ConfigMap
     properties:
       data:
-        color: blue
+        color:
+          fn::secret: blue
 `
 
 func TestConfigMapConformance(t *testing.T) {
