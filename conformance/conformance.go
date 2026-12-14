@@ -125,6 +125,33 @@ func (c *ResourceTest) assertCreate(t testingT) {
 	assertdiff.ResourceUnchanged(t, pt.LastDiff(), c.resourceName)
 }
 
+func (c *ResourceTest) AssertDelete(t *testing.T) {
+	c.assertDelete(t)
+}
+
+func (c *ResourceTest) assertDelete(t testingT) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), c.program, 0o600); err != nil {
+		t.Fatalf("could not write Pulumi.yaml: %v", err)
+	}
+	pt := pulumitest.NewPulumiTest(t, dir, c.provider.option)
+
+	pt.Up(t)
+	state := pt.ExportStack(t)
+
+	if _, err := pt.DestroyErr(t); err != nil {
+		t.Errorf("pulumi destroy failed: %v", err)
+		return
+	}
+
+	// Restore the state, so that it shows a resource that was deleted outside of Pulumi.
+	// A destroy must still succeed.
+	pt.ImportStack(t, state)
+	if _, err := pt.DestroyErr(t); err != nil {
+		t.Errorf("pulumi destroy of an already deleted resource failed: %v", err)
+	}
+}
+
 func (c *ResourceTest) AssertDiff(t *testing.T) {
 	fmt.Println("This resource diffs.")
 }
