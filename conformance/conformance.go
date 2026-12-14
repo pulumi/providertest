@@ -51,13 +51,23 @@ func NewResourceTest(program []byte, name string, provider Provider) *ResourceTe
 	}
 }
 
+// testingT lets the tests of this package save reports instead of failing.
+type testingT interface {
+	pulumitest.PT
+	assertdiff.TestingT
+}
+
 func (c *ResourceTest) AssertCreate(t *testing.T) {
+	c.assertCreate(t)
+}
+
+func (c *ResourceTest) assertCreate(t testingT) {
 	fmt.Println("This resource creates.")
 
 	// Make the test
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), c.program, 0o600); err != nil {
-		t.Fatal(err)
+		t.Fatalf("could not write Pulumi.yaml: %v", err)
 	}
 	pt := pulumitest.NewPulumiTest(t, dir, c.provider.option)
 
@@ -97,7 +107,7 @@ func (c *ResourceTest) AssertCreate(t *testing.T) {
 
 		switch change.Kind {
 		case plugin.DiffDelete:
-			t.Errorf("inputs set %s to %v, but %s does not exist in outputs after pulumi up", path, inputValue, path)
+			t.Errorf("inputs set %s to %s, but %s does not exist in outputs after pulumi up", path, inputValue.RedactSecrets(), path)
 
 		case plugin.DiffUpdate:
 			if inputValue.IsSecret() && !outputValue.IsSecret() {
