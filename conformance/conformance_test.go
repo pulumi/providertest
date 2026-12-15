@@ -177,6 +177,11 @@ func TestAssertDelete(t *testing.T) {
 			interceptors: deleteFailsOnCall(2),
 			wantReport:   "pulumi destroy of an already deleted resource failed:",
 		},
+		{
+			name:         "CreateAfterDestroyFails",
+			interceptors: createFailsOnCall(2),
+			wantReport:   "pulumi up after pulumi destroy failed:",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -201,6 +206,20 @@ func deleteFailsOnCall(failingCall int) providers.ProviderInterceptors {
 				return nil, errors.New("delete failed")
 			}
 			return client.Delete(ctx, in)
+		},
+	}
+}
+
+// createFailsOnCall fails only the given Create call.
+func createFailsOnCall(failingCall int) providers.ProviderInterceptors {
+	calls := 0
+	return providers.ProviderInterceptors{
+		Create: func(ctx context.Context, in *pulumirpc.CreateRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.CreateResponse, error) {
+			calls++
+			if calls == failingCall {
+				return nil, errors.New("create failed")
+			}
+			return client.Create(ctx, in)
 		},
 	}
 }

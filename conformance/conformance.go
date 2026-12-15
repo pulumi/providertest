@@ -149,6 +149,12 @@ func (c *ResourceTest) assertDelete(t testingT) {
 	pt.ImportStack(t, state)
 	if _, err := pt.DestroyErr(t); err != nil {
 		t.Errorf("pulumi destroy of an already deleted resource failed: %v", err)
+		return
+	}
+
+	// The program can be applied again after a destroy.
+	if _, err := pt.UpErr(t); err != nil {
+		t.Errorf("pulumi up after pulumi destroy failed: %v", err)
 	}
 }
 
