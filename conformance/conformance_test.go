@@ -156,7 +156,7 @@ func TestAssertCreate(t *testing.T) {
 }
 
 func TestAssertDeleteReturnsNothingOnWorkingResource(t *testing.T) {
-	c := NewResourceTest([]byte(randomStringProgram), "my-string", ProviderPlugin("random", "4.21.1"))
+	c := NewResourceTest([]byte(teapotProgram), "my-teapot", mockWithInterceptors(providers.ProviderInterceptors{}))
 
 	c.AssertDelete(t)
 }
@@ -185,7 +185,7 @@ func TestAssertDelete(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := NewResourceTest([]byte(randomStringProgram), "my-string", randomWithInterceptors(t, tt.interceptors))
+			c := NewResourceTest([]byte(teapotProgram), "my-teapot", mockWithInterceptors(tt.interceptors))
 
 			rt := &recordingT{T: t}
 			c.assertDelete(rt)

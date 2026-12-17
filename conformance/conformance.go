@@ -134,7 +134,7 @@ func (c *ResourceTest) assertDelete(t testingT) {
 	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), c.program, 0o600); err != nil {
 		t.Fatalf("could not write Pulumi.yaml: %v", err)
 	}
-	pt := pulumitest.NewPulumiTest(t, dir, c.provider.option)
+	pt := pulumitest.NewPulumiTest(t, dir, c.provider.options...)
 
 	pt.Up(t)
 	state := pt.ExportStack(t)
