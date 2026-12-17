@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/pulumi/providertest/providers"
 	"github.com/pulumi/providertest/pulumitest/opttest"
 	pulumirpc "github.com/pulumi/pulumi/sdk/v3/proto/go"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -150,5 +152,74 @@ func TestAssertCreate(t *testing.T) {
 			require.NotEmpty(t, rt.errors)
 			require.Contains(t, rt.errors[0], tt.wantReport)
 		})
+	}
+}
+
+func TestAssertDeleteReturnsNothingOnWorkingResource(t *testing.T) {
+	c := NewResourceTest([]byte(teapotProgram), "my-teapot", mockWithInterceptors(providers.ProviderInterceptors{}))
+
+	c.AssertDelete(t)
+}
+
+func TestAssertDelete(t *testing.T) {
+	tests := []struct {
+		name         string
+		interceptors providers.ProviderInterceptors
+		wantReport   string
+	}{
+		{
+			name:         "DeleteFails",
+			interceptors: deleteFailsOnCall(1),
+			wantReport:   "pulumi destroy failed:",
+		},
+		{
+			name:         "DeleteOfAlreadyDeletedResourceFails",
+			interceptors: deleteFailsOnCall(2),
+			wantReport:   "pulumi destroy of an already deleted resource failed:",
+		},
+		{
+			name:         "CreateAfterDestroyFails",
+			interceptors: createFailsOnCall(2),
+			wantReport:   "pulumi up after pulumi destroy failed:",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewResourceTest([]byte(teapotProgram), "my-teapot", mockWithInterceptors(tt.interceptors))
+
+			rt := &recordingT{T: t}
+			c.assertDelete(rt)
+
+			require.NotEmpty(t, rt.errors)
+			require.Contains(t, rt.errors[0], tt.wantReport)
+		})
+	}
+}
+
+// deleteFailsOnCall fails only the given Delete call, so that the cleanup destroy of the stack succeeds.
+func deleteFailsOnCall(failingCall int) providers.ProviderInterceptors {
+	calls := 0
+	return providers.ProviderInterceptors{
+		Delete: func(ctx context.Context, in *pulumirpc.DeleteRequest, client pulumirpc.ResourceProviderClient) (*emptypb.Empty, error) {
+			calls++
+			if calls == failingCall {
+				return nil, errors.New("delete failed")
+			}
+			return client.Delete(ctx, in)
+		},
+	}
+}
+
+// createFailsOnCall fails only the given Create call.
+func createFailsOnCall(failingCall int) providers.ProviderInterceptors {
+	calls := 0
+	return providers.ProviderInterceptors{
+		Create: func(ctx context.Context, in *pulumirpc.CreateRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.CreateResponse, error) {
+			calls++
+			if calls == failingCall {
+				return nil, errors.New("create failed")
+			}
+			return client.Create(ctx, in)
+		},
 	}
 }

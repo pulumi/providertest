@@ -61,6 +61,7 @@ func TestRandomStringConformance(t *testing.T) {
 		conformance.ProviderPlugin("random", "4.21.1"))
 
 	t.Run("Create", c.AssertCreate)
+	t.Run("Delete", c.AssertDelete)
 }
 ```
 
@@ -91,5 +92,6 @@ func TestConfigMapConformance(t *testing.T) {
 		conformance.ProviderPlugin("kubernetes", "4.34.3"))
 
 	t.Run("Create", c.AssertCreate)
+	t.Run("Delete", c.AssertDelete)
 }
 ```
