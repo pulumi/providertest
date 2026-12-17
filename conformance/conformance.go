@@ -25,23 +25,23 @@ type ResourceTest struct {
 
 // Abstraction of the Provider opttest.Options.
 type Provider struct {
-	option opttest.Option
+	options []opttest.Option
 }
 
 func ProviderPlugin(name, version string) Provider {
-	return Provider{option: opttest.AttachDownloadedPlugin(name, version)}
+	return Provider{options: []opttest.Option{opttest.AttachDownloadedPlugin(name, version)}}
 }
 
 func ProviderBinary(name, path string) Provider {
-	return Provider{option: opttest.AttachProviderBinary(name, path)}
+	return Provider{options: []opttest.Option{opttest.AttachProviderBinary(name, path)}}
 }
 
 func ProviderServer(name string, factory providers.ResourceProviderServerFactory) Provider {
-	return Provider{option: opttest.AttachProviderServer(name, factory)}
+	return Provider{options: []opttest.Option{opttest.AttachProviderServer(name, factory)}}
 }
 
 func NewResourceTest(program []byte, name string, provider Provider) *ResourceTest {
-	if provider.option == nil {
+	if len(provider.options) == 0 {
 		panic("conformance: no provider: create it with ProviderPlugin, ProviderBinary, or ProviderServer")
 	}
 	return &ResourceTest{
@@ -69,7 +69,7 @@ func (c *ResourceTest) assertCreate(t testingT) {
 	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), c.program, 0o600); err != nil {
 		t.Fatalf("could not write Pulumi.yaml: %v", err)
 	}
-	pt := pulumitest.NewPulumiTest(t, dir, c.provider.option)
+	pt := pulumitest.NewPulumiTest(t, dir, c.provider.options...)
 
 	// create resource
 	pt.Up(t)
