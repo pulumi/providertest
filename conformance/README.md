@@ -34,6 +34,20 @@ Scope: resource behavior only. The provider/engine contract is not tested here.
   - `pulumi refresh` shows no changes.
 - If the preview or refresh check fails, the error shows the detailed diff.
 
+### AssertUpdate
+
+This assertion needs an additional program that differs from the test's input program.
+
+- Operations it runs: `pulumi up` of the program. Then, with the changed program: `pulumi preview`, `pulumi refresh`, `pulumi up`, `pulumi preview`, and `pulumi refresh`.
+- What it checks:
+  - The preview of the changed program shows a change to the resource.
+  - The refresh after that preview shows no changes, because a preview must not change anything.
+  - `pulumi up` of the changed program succeeds.
+  - Each secret input stays secret in the outputs.
+  - After the update, `pulumi preview` shows no changes.
+  - After the update, `pulumi refresh` shows no changes.
+- If a refresh check fails, the error shows the detailed diff.
+
 ## Example
 
 ### Random (no outside services needed)
@@ -87,11 +101,23 @@ resources:
           fn::secret: blue
 `
 
+const changedConfigMapProgram = `name: conformance
+runtime: yaml
+resources:
+  my-config-map:
+    type: kubernetes:core/v1:ConfigMap
+    properties:
+      data:
+        color:
+          fn::secret: green
+`
+
 func TestConfigMapConformance(t *testing.T) {
 	c := conformance.NewResourceTest([]byte(configMapProgram), "my-config-map",
 		conformance.ProviderPlugin("kubernetes", "4.34.3"))
 
 	t.Run("Create", c.AssertCreate)
+	t.Run("Update", c.AssertUpdate([]byte(changedConfigMapProgram)))
 	t.Run("Delete", c.AssertDelete)
 }
 ```
