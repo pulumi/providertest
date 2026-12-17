@@ -52,6 +52,16 @@ resources:
           fn::secret: kitchen
 `
 
+const teapotRecoloredProgram = `name: conformance
+runtime: yaml
+resources:
+  my-teapot:
+    type: mock:index:Teapot
+    properties:
+      color: blue
+      capacity: 2
+`
+
 // mockWithInterceptors is the test provider, with the given gRPC methods replaced.
 func mockWithInterceptors(interceptors providers.ProviderInterceptors) Provider {
 	factory := providers.ProviderInterceptFactory(context.Background(), testprovider.Factory(), interceptors)
@@ -189,6 +199,92 @@ func TestAssertDelete(t *testing.T) {
 
 			rt := &recordingT{T: t}
 			c.assertDelete(rt)
+
+			require.NotEmpty(t, rt.errors)
+			require.Contains(t, rt.errors[0], tt.wantReport)
+		})
+	}
+}
+
+func TestAssertUpdateReturnsNothingOnWorkingResource(t *testing.T) {
+	c := NewResourceTest([]byte(teapotProgram), "my-teapot", mockWithInterceptors(providers.ProviderInterceptors{}))
+
+	c.AssertUpdate([]byte(teapotRecoloredProgram))(t)
+}
+
+func TestAssertUpdate(t *testing.T) {
+	tests := []struct {
+		name         string
+		interceptors providers.ProviderInterceptors
+		wantReport   string
+	}{
+		{
+			name: "PreviewShowsNoChange",
+			interceptors: providers.ProviderInterceptors{
+				Diff: func(ctx context.Context, in *pulumirpc.DiffRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.DiffResponse, error) {
+					return &pulumirpc.DiffResponse{Changes: pulumirpc.DiffResponse_DIFF_NONE}, nil
+				},
+			},
+			wantReport: `expected resource "my-teapot" to change in preview diff of the changed program`,
+		},
+		{
+			name: "PreviewChangesResource",
+			interceptors: providers.ProviderInterceptors{
+				// Apply the change even during the preview.
+				Update: func(ctx context.Context, in *pulumirpc.UpdateRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.UpdateResponse, error) {
+					in.Preview = false
+					return client.Update(ctx, in)
+				},
+			},
+			wantReport: `pulumi preview changed resource "my-teapot", but a preview must not change anything`,
+		},
+		{
+			name: "UpdateFails",
+			interceptors: providers.ProviderInterceptors{
+				Update: func(ctx context.Context, in *pulumirpc.UpdateRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.UpdateResponse, error) {
+					if in.GetPreview() {
+						return client.Update(ctx, in)
+					}
+					return nil, errors.New("update failed")
+				},
+			},
+			wantReport: "pulumi up of the changed program failed:",
+		},
+		{
+			name: "InputMissingFromOutputs",
+			interceptors: providers.ProviderInterceptors{
+				Update: func(ctx context.Context, in *pulumirpc.UpdateRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.UpdateResponse, error) {
+					resp, err := client.Update(ctx, in)
+					if err == nil {
+						delete(resp.Properties.Fields, "color")
+					}
+					return resp, err
+				},
+			},
+			wantReport: "inputs set color to {blue}, but color does not exist in outputs after pulumi up",
+		},
+		{
+			name: "RefreshChanges",
+			interceptors: providers.ProviderInterceptors{
+				// Read always finds the original color.
+				Read: func(ctx context.Context, in *pulumirpc.ReadRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.ReadResponse, error) {
+					resp, err := client.Read(ctx, in)
+					if err == nil && resp.GetId() != "" {
+						resp.Inputs.Fields["color"] = structpb.NewStringValue("green")
+						resp.Properties.Fields["color"] = structpb.NewStringValue("green")
+					}
+					return resp, err
+				},
+			},
+			wantReport: `expected resource "my-teapot" to be unchanged in refresh diff`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewResourceTest([]byte(teapotProgram), "my-teapot", mockWithInterceptors(tt.interceptors))
+
+			rt := &recordingT{T: t}
+			c.assertUpdate(rt, []byte(teapotRecoloredProgram))
 
 			require.NotEmpty(t, rt.errors)
 			require.Contains(t, rt.errors[0], tt.wantReport)
