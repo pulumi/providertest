@@ -19,12 +19,15 @@ import (
 // Name is the package name of the provider in the schema and in programs.
 const Name = "mock"
 
-// Factory starts a new provider. Each call has its own objects.
+// Factory returns a ProviderFactory for the test provider.
 func Factory() providers.ProviderFactory {
-	m := &mockProvider{objects: map[resource.ID]resource.PropertyMap{}}
-	return providers.ResourceProviderFactory(func(providers.PulumiTest) (pulumirpc.ResourceProviderServer, error) {
-		return plugin.NewProviderServer(m), nil
-	})
+	provider := &mockProvider{objects: map[resource.ID]resource.PropertyMap{}}
+
+	newServer := func(providers.PulumiTest) (pulumirpc.ResourceProviderServer, error) {
+		return plugin.NewProviderServer(provider), nil
+	}
+
+	return providers.ResourceProviderFactory(newServer)
 }
 
 const mockSchema = `{
@@ -75,6 +78,10 @@ type mockProvider struct {
 	plugin.UnimplementedProvider
 	objects map[resource.ID]resource.PropertyMap
 	nextID  int
+}
+
+func (m *mockProvider) Attach(address string) error {
+	return nil
 }
 
 func (m *mockProvider) GetSchema(context.Context, plugin.GetSchemaRequest) (plugin.GetSchemaResponse, error) {
