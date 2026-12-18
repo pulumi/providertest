@@ -28,7 +28,7 @@ Scope: resource behavior only. The provider/engine contract is not tested here.
 - Operations it runs: `pulumi up`, then `pulumi preview`, then `pulumi refresh`.
 - What it checks:
   - `pulumi up` succeeds.
-  - Every input path exists in the outputs.
+  - If an input is set, and the schema lists it in `required`, it exists in the outputs.
   - Each secret input stays secret in the outputs.
   - `pulumi preview` shows no changes.
   - `pulumi refresh` shows no changes.
@@ -43,6 +43,7 @@ This assertion needs an additional program that differs from the test's input pr
   - The preview of the changed program shows a change to the resource.
   - The refresh after that preview shows no changes, because a preview must not change anything.
   - `pulumi up` of the changed program succeeds.
+  - If an input is set, and the schema lists it in `required`, it exists in the outputs.
   - Each secret input stays secret in the outputs.
   - After the update, `pulumi preview` shows no changes.
   - After the update, `pulumi refresh` shows no changes.
