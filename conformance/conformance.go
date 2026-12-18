@@ -64,16 +64,36 @@ func (c *ResourceTest) AssertCreate(t *testing.T) {
 func (c *ResourceTest) assertCreate(t testingT) {
 	fmt.Println("This resource creates.")
 
-	// Make the test
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), c.program, 0o600); err != nil {
-		t.Fatalf("could not write Pulumi.yaml: %v", err)
-	}
-	pt := pulumitest.NewPulumiTest(t, dir, c.provider.options...)
+	pt := c.newPulumiTest(t)
 
 	// create resource
 	pt.Up(t)
 
+	c.checkState(t, pt)
+
+	// A preview should show no changes. LastDiff displays detailed changes.
+	pt.Preview(t)
+	assertdiff.ResourceUnchanged(t, pt.LastDiff(), c.resourceName)
+
+	// A Read should show no changes.
+	pt.Refresh(t)
+	assertdiff.ResourceUnchanged(t, pt.LastDiff(), c.resourceName)
+}
+
+func (c *ResourceTest) newPulumiTest(t testingT) *pulumitest.PulumiTest {
+	dir := t.TempDir()
+	writeProgram(t, dir, c.program)
+	return pulumitest.NewPulumiTest(t, dir, c.provider.options...)
+}
+
+func writeProgram(t testingT, dir string, program []byte) {
+	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), program, 0o600); err != nil {
+		t.Fatalf("could not write Pulumi.yaml: %v", err)
+	}
+}
+
+// checkState compares the inputs with the outputs in the state, to catch missing fields and leaked secrets.
+func (c *ResourceTest) checkState(t testingT, pt *pulumitest.PulumiTest) {
 	// get state from stack export
 	var deployment apitype.DeploymentV3
 	state := pt.ExportStack(t)
@@ -115,12 +135,52 @@ func (c *ResourceTest) assertCreate(t testingT) {
 			}
 		}
 	}
+}
 
-	// A preview should show no changes. LastDiff displays detailed changes.
+// AssertUpdate applies the program, then the changed program.
+func (c *ResourceTest) AssertUpdate(changedProgram []byte) func(t *testing.T) {
+	return func(t *testing.T) {
+		c.assertUpdate(t, changedProgram)
+	}
+}
+
+func (c *ResourceTest) assertUpdate(t testingT, changedProgram []byte) {
+	pt := c.newPulumiTest(t)
+	pt.Up(t)
+
+	writeProgram(t, pt.WorkingDir(), changedProgram)
+
+	// The preview must show the change.
+	pt.Preview(t)
+	previewDiff, err := pt.LastDiff().Resource(c.resourceName)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if !previewDiff.HasChanges() {
+		t.Errorf("expected resource %q to change in preview diff of the changed program", c.resourceName)
+		return
+	}
+	// The preview is a dryrun. Refresh at this point should show no changes.
+	pt.Refresh(t)
+	refreshDiff, err := pt.LastDiff().Resource(c.resourceName)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if refreshDiff.HasChanges() || refreshDiff.HasPropertyDiffs() {
+		t.Errorf("pulumi preview changed resource %q, but a preview must not change anything; refresh diff:\n%s",
+			c.resourceName, refreshDiff.String())
+	}
+
+	if _, err := pt.UpErr(t); err != nil {
+		t.Errorf("pulumi up of the changed program failed: %v", err)
+		return
+	}
+
+	c.checkState(t, pt)
+
 	pt.Preview(t)
 	assertdiff.ResourceUnchanged(t, pt.LastDiff(), c.resourceName)
 
-	// A Read should show no changes.
 	pt.Refresh(t)
 	assertdiff.ResourceUnchanged(t, pt.LastDiff(), c.resourceName)
 }
@@ -130,11 +190,7 @@ func (c *ResourceTest) AssertDelete(t *testing.T) {
 }
 
 func (c *ResourceTest) assertDelete(t testingT) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), c.program, 0o600); err != nil {
-		t.Fatalf("could not write Pulumi.yaml: %v", err)
-	}
-	pt := pulumitest.NewPulumiTest(t, dir, c.provider.options...)
+	pt := c.newPulumiTest(t)
 
 	pt.Up(t)
 	state := pt.ExportStack(t)
