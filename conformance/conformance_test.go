@@ -60,6 +60,8 @@ resources:
     properties:
       color: blue
       capacity: 2
+      labels:
+        room: kitchen
 `
 
 // mockWithInterceptors is the test provider, with the given gRPC methods replaced.
@@ -99,6 +101,27 @@ func TestAssertCreate(t *testing.T) {
 				},
 			},
 			wantReport: "inputs set color to {green}, but required output color does not exist after pulumi up",
+		},
+		{
+			name:    "OptionalOutputMissing",
+			program: teapotNestedSecretProgram,
+			interceptors: providers.ProviderInterceptors{
+				Create: func(ctx context.Context, in *pulumirpc.CreateRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.CreateResponse, error) {
+					resp, err := client.Create(ctx, in)
+					if err == nil {
+						delete(resp.Properties.Fields, "labels")
+					}
+					return resp, err
+				},
+				Read: func(ctx context.Context, in *pulumirpc.ReadRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.ReadResponse, error) {
+					resp, err := client.Read(ctx, in)
+					if err == nil && resp.GetId() != "" {
+						delete(resp.Properties.Fields, "labels")
+					}
+					return resp, err
+				},
+			},
+			wantReport: "",
 		},
 		{
 			name:    "LeakedSecret",
@@ -160,6 +183,10 @@ func TestAssertCreate(t *testing.T) {
 			rt := &recordingT{T: t}
 			c.assertCreate(rt)
 
+			if tt.wantReport == "" {
+				require.Empty(t, rt.errors)
+				return
+			}
 			require.NotEmpty(t, rt.errors)
 			require.Contains(t, rt.errors[0], tt.wantReport)
 		})
@@ -265,6 +292,26 @@ func TestAssertUpdate(t *testing.T) {
 			wantReport: "inputs set color to {blue}, but required output color does not exist after pulumi up",
 		},
 		{
+			name: "OptionalOutputMissing",
+			interceptors: providers.ProviderInterceptors{
+				Update: func(ctx context.Context, in *pulumirpc.UpdateRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.UpdateResponse, error) {
+					resp, err := client.Update(ctx, in)
+					if err == nil {
+						delete(resp.Properties.Fields, "labels")
+					}
+					return resp, err
+				},
+				Read: func(ctx context.Context, in *pulumirpc.ReadRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.ReadResponse, error) {
+					resp, err := client.Read(ctx, in)
+					if err == nil && resp.GetId() != "" {
+						delete(resp.Properties.Fields, "labels")
+					}
+					return resp, err
+				},
+			},
+			wantReport: "",
+		},
+		{
 			name: "RefreshChanges",
 			interceptors: providers.ProviderInterceptors{
 				// Read always finds the original color.
@@ -287,6 +334,10 @@ func TestAssertUpdate(t *testing.T) {
 			rt := &recordingT{T: t}
 			c.assertUpdate(rt, []byte(teapotRecoloredProgram))
 
+			if tt.wantReport == "" {
+				require.Empty(t, rt.errors)
+				return
+			}
 			require.NotEmpty(t, rt.errors)
 			require.Contains(t, rt.errors[0], tt.wantReport)
 		})
