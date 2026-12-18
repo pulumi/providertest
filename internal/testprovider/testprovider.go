@@ -44,7 +44,8 @@ const mockSchema = `{
         "color": {"type": "string"},
         "capacity": {"type": "integer"},
         "labels": {"type": "object", "additionalProperties": {"type": "string"}}
-      }
+      },
+      "required": ["color", "capacity"]
     }
   }
 }`

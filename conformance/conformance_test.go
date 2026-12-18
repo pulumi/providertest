@@ -65,11 +65,12 @@ resources:
 // mockWithInterceptors is the test provider, with the given gRPC methods replaced.
 func mockWithInterceptors(interceptors providers.ProviderInterceptors) Provider {
 	factory := providers.ProviderInterceptFactory(context.Background(), testprovider.Factory(), interceptors)
-	return Provider{options: []opttest.Option{
-		opttest.AttachProvider(testprovider.Name, factory),
+	return Provider{
+		name:    testprovider.Name,
+		factory: factory,
 		// The mock package is not published, so pulumi install must not look for it.
-		opttest.SkipInstall(),
-	}}
+		options: []opttest.Option{opttest.SkipInstall()},
+	}
 }
 
 func TestAssertCreateReturnsNothingOnWorkingResource(t *testing.T) {
@@ -86,7 +87,7 @@ func TestAssertCreate(t *testing.T) {
 		wantReport   string
 	}{
 		{
-			name:    "InputMissingFromOutputs",
+			name:    "RequiredOutputMissing",
 			program: teapotProgram,
 			interceptors: providers.ProviderInterceptors{
 				Create: func(ctx context.Context, in *pulumirpc.CreateRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.CreateResponse, error) {
@@ -97,7 +98,7 @@ func TestAssertCreate(t *testing.T) {
 					return resp, err
 				},
 			},
-			wantReport: "inputs set color to {green}, but color does not exist in outputs after pulumi up",
+			wantReport: "inputs set color to {green}, but required output color does not exist after pulumi up",
 		},
 		{
 			name:    "LeakedSecret",
@@ -251,7 +252,7 @@ func TestAssertUpdate(t *testing.T) {
 			wantReport: "pulumi up of the changed program failed:",
 		},
 		{
-			name: "InputMissingFromOutputs",
+			name: "RequiredOutputMissing",
 			interceptors: providers.ProviderInterceptors{
 				Update: func(ctx context.Context, in *pulumirpc.UpdateRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.UpdateResponse, error) {
 					resp, err := client.Update(ctx, in)
@@ -261,7 +262,7 @@ func TestAssertUpdate(t *testing.T) {
 					return resp, err
 				},
 			},
-			wantReport: "inputs set color to {blue}, but color does not exist in outputs after pulumi up",
+			wantReport: "inputs set color to {blue}, but required output color does not exist after pulumi up",
 		},
 		{
 			name: "RefreshChanges",

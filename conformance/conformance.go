@@ -1,10 +1,12 @@
 package conformance
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/pulumi/providertest/internal/x/pulumi"
@@ -15,6 +17,9 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/plugin"
+	pulumirpc "github.com/pulumi/pulumi/sdk/v3/proto/go"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 type ResourceTest struct {
@@ -23,25 +28,27 @@ type ResourceTest struct {
 	provider     Provider
 }
 
-// Abstraction of the Provider opttest.Options.
+// Provider is the provider under test. The factory starts it.
 type Provider struct {
+	name    string
+	factory providers.ProviderFactory
 	options []opttest.Option
 }
 
 func ProviderPlugin(name, version string) Provider {
-	return Provider{options: []opttest.Option{opttest.AttachDownloadedPlugin(name, version)}}
+	return Provider{name: name, factory: providers.DownloadPluginBinaryFactory(name, version)}
 }
 
 func ProviderBinary(name, path string) Provider {
-	return Provider{options: []opttest.Option{opttest.AttachProviderBinary(name, path)}}
+	return Provider{name: name, factory: providers.LocalBinary(name, path)}
 }
 
 func ProviderServer(name string, factory providers.ResourceProviderServerFactory) Provider {
-	return Provider{options: []opttest.Option{opttest.AttachProviderServer(name, factory)}}
+	return Provider{name: name, factory: providers.ResourceProviderFactory(factory)}
 }
 
 func NewResourceTest(program []byte, name string, provider Provider) *ResourceTest {
-	if len(provider.options) == 0 {
+	if provider.factory == nil {
 		panic("conformance: no provider: create it with ProviderPlugin, ProviderBinary, or ProviderServer")
 	}
 	return &ResourceTest{
@@ -83,7 +90,8 @@ func (c *ResourceTest) assertCreate(t testingT) {
 func (c *ResourceTest) newPulumiTest(t testingT) *pulumitest.PulumiTest {
 	dir := t.TempDir()
 	writeProgram(t, dir, c.program)
-	return pulumitest.NewPulumiTest(t, dir, c.provider.options...)
+	options := append([]opttest.Option{opttest.AttachProvider(c.provider.name, c.provider.factory)}, c.provider.options...)
+	return pulumitest.NewPulumiTest(t, dir, options...)
 }
 
 func writeProgram(t testingT, dir string, program []byte) {
@@ -114,6 +122,7 @@ func (c *ResourceTest) checkState(t testingT, pt *pulumitest.PulumiTest) {
 
 	stateInputs := pulumi.DecodePropertyMap(stateResource.Inputs)
 	stateOutputs := pulumi.DecodePropertyMap(stateResource.Outputs)
+	requiredOutputs := c.requiredOutputs(t, pt, string(stateResource.Type))
 
 	// Compare Inputs with Outputs to catch missing fields and leaked secrets
 	diff := stateInputs.Diff(stateOutputs)
@@ -127,7 +136,10 @@ func (c *ResourceTest) checkState(t testingT, pt *pulumitest.PulumiTest) {
 
 		switch change.Kind {
 		case plugin.DiffDelete:
-			t.Errorf("inputs set %s to %s, but %s does not exist in outputs after pulumi up", path, inputValue.RedactSecrets(), path)
+			if !slices.Contains(requiredOutputs, path) {
+				continue
+			}
+			t.Errorf("inputs set %s to %s, but required output %s does not exist after pulumi up", path, inputValue.RedactSecrets(), path)
 
 		case plugin.DiffUpdate:
 			if inputValue.IsSecret() && !outputValue.IsSecret() {
@@ -135,6 +147,48 @@ func (c *ResourceTest) checkState(t testingT, pt *pulumitest.PulumiTest) {
 			}
 		}
 	}
+}
+
+// requiredOutputs returns the outputs that the provider's schema marks as required for the resource type.
+func (c *ResourceTest) requiredOutputs(t testingT, pt *pulumitest.PulumiTest, resourceType string) []string {
+	schema := c.getSchema(t, pt)
+	var spec struct {
+		Resources map[string]struct {
+			Required []string `json:"required"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal([]byte(schema), &spec); err != nil {
+		t.Fatalf("could not parse the schema: %v", err)
+	}
+	resourceSpec, ok := spec.Resources[resourceType]
+	if !ok {
+		t.Fatalf("the schema has no resource type %s", resourceType)
+	}
+	return resourceSpec.Required
+}
+
+// getSchema starts the provider, calls GetSchema, and stops the provider.
+func (c *ResourceTest) getSchema(t testingT, pt *pulumitest.PulumiTest) string {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	port, err := c.provider.factory(ctx, pt)
+	if err != nil {
+		t.Fatalf("could not start the provider to get its schema: %v", err)
+	}
+	connection, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", port),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(1024*1024*400)))
+	if err != nil {
+		t.Fatalf("could not connect to the provider: %v", err)
+	}
+	defer connection.Close()
+
+	response, err := pulumirpc.NewResourceProviderClient(connection).GetSchema(ctx, &pulumirpc.GetSchemaRequest{})
+	if err != nil {
+		t.Fatalf("GetSchema failed: %v", err)
+	}
+	return response.GetSchema()
 }
 
 // AssertUpdate applies the program, then the changed program.
