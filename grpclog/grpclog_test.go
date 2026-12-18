@@ -36,6 +36,20 @@ func TestGrpcLog(t *testing.T) {
 	})
 }
 
+func TestGrpcLogPreservesErrors(t *testing.T) {
+	t.Parallel()
+
+	log, err := grpclog.ParseLog([]byte(`{"method":"/pulumirpc.ResourceProvider/Check","request":{"urn":"u","news":{}},"errors":["boom"]}`))
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"boom"}, log.Entries[0].Errors)
+
+	bytes, err := log.Marshal()
+	assert.NoError(t, err)
+	unmarshalled, err := grpclog.ParseLog(bytes)
+	assert.NoError(t, err)
+	assert.Equal(t, log, unmarshalled)
+}
+
 func TestFindByURN(t *testing.T) {
 	t.Parallel()
 	log, err := grpclog.LoadLog(filepath.Join("testdata", "aws_bucket_grpc.json"))
