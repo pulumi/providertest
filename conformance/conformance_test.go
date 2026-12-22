@@ -64,6 +64,19 @@ resources:
         room: kitchen
 `
 
+const teapotLidProgram = `name: conformance
+runtime: yaml
+resources:
+  my-teapot:
+    type: mock:index:Teapot
+    properties:
+      color: green
+      capacity: 2
+      lid:
+        material: steel
+        shape: round
+`
+
 // mockWithInterceptors is the test provider, with the given gRPC methods replaced.
 func mockWithInterceptors(interceptors providers.ProviderInterceptors) Provider {
 	factory := providers.ProviderInterceptFactory(context.Background(), testprovider.Factory(), interceptors)
@@ -117,6 +130,41 @@ func TestAssertCreate(t *testing.T) {
 					resp, err := client.Read(ctx, in)
 					if err == nil && resp.GetId() != "" {
 						delete(resp.Properties.Fields, "labels")
+					}
+					return resp, err
+				},
+			},
+			wantReport: "",
+		},
+		{
+			name:    "NestedRequiredOutputMissing",
+			program: teapotLidProgram,
+			interceptors: providers.ProviderInterceptors{
+				Create: func(ctx context.Context, in *pulumirpc.CreateRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.CreateResponse, error) {
+					resp, err := client.Create(ctx, in)
+					if err == nil {
+						delete(resp.Properties.Fields["lid"].GetStructValue().GetFields(), "material")
+					}
+					return resp, err
+				},
+			},
+			wantReport: "inputs set lid.material to {steel}, but required output lid.material does not exist after pulumi up",
+		},
+		{
+			name:    "NestedOptionalOutputMissing",
+			program: teapotLidProgram,
+			interceptors: providers.ProviderInterceptors{
+				Create: func(ctx context.Context, in *pulumirpc.CreateRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.CreateResponse, error) {
+					resp, err := client.Create(ctx, in)
+					if err == nil {
+						delete(resp.Properties.Fields["lid"].GetStructValue().GetFields(), "shape")
+					}
+					return resp, err
+				},
+				Read: func(ctx context.Context, in *pulumirpc.ReadRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.ReadResponse, error) {
+					resp, err := client.Read(ctx, in)
+					if err == nil && resp.GetId() != "" {
+						delete(resp.Properties.Fields["lid"].GetStructValue().GetFields(), "shape")
 					}
 					return resp, err
 				},
