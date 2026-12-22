@@ -192,16 +192,27 @@ func (c *ResourceTest) assertUpdate(t testingT, changedProgram []byte) {
 	pt := c.newPulumiTest(t)
 	pt.Up(t)
 
-	writeProgram(t, pt.WorkingDir(), changedProgram)
-
-	// The preview must show the change.
+	// A refresh should not have changes.
+	pt.Refresh(t)
 	pt.Preview(t)
 	previewDiff, err := pt.LastDiff().Resource(c.resourceName)
 	if err != nil {
 		t.Fatalf("%v", err)
 	}
-	if !previewDiff.HasChanges() {
-		t.Errorf("expected resource %q to change in preview diff of the changed program", c.resourceName)
+	if previewDiff.HasChanges() || previewDiff.HasPropertyDiffs() {
+		t.Errorf("after pulumi refresh, Diff reports changes to resource %q for the same program. Diff must treat the values from Read as equal to the inputs:\n%s",
+			c.resourceName, previewDiff.String())
+	}
+
+	writeProgram(t, pt.WorkingDir(), changedProgram)
+
+	pt.Preview(t)
+	changedDiff, err := pt.LastDiff().Resource(c.resourceName)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if !changedDiff.HasChanges() {
+		t.Errorf("Diff reports no change to resource %q for the changed program, but the changed program changes its inputs", c.resourceName)
 		return
 	}
 	// The preview is a dryrun. Refresh at this point should show no changes.
@@ -216,6 +227,10 @@ func (c *ResourceTest) assertUpdate(t testingT, changedProgram []byte) {
 	}
 
 	if _, err := pt.UpErr(t); err != nil {
+		if changedDiff.Op == apitype.OpUpdate {
+			t.Errorf("pulumi up of the changed program failed: %v\nThe preview showed an update. If the API cannot change one of the changed inputs after create, Diff must return it as a replace.", err)
+			return
+		}
 		t.Errorf("pulumi up of the changed program failed: %v", err)
 		return
 	}
@@ -256,8 +271,4 @@ func (c *ResourceTest) assertDelete(t testingT) {
 	if _, err := pt.UpErr(t); err != nil {
 		t.Errorf("pulumi up after pulumi destroy failed: %v", err)
 	}
-}
-
-func (c *ResourceTest) AssertDiff(t *testing.T) {
-	fmt.Println("This resource diffs.")
 }

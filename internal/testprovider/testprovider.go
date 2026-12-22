@@ -4,7 +4,6 @@ package testprovider
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -37,7 +36,7 @@ const mockSchema = `{
     "mock:index:Teapot": {
       "inputProperties": {
         "color": {"type": "string"},
-        "capacity": {"type": "integer", "willReplaceOnChanges": true},
+        "capacity": {"type": "integer"},
         "labels": {"type": "object", "additionalProperties": {"type": "string"}},
         "lid": {"$ref": "#/types/mock:index:Lid"}
       },
@@ -62,29 +61,8 @@ const mockSchema = `{
   }
 }`
 
-// A change to one of these inputs replaces the Teapot.
-var replaceOnChanges = readReplaceOnChanges(mockSchema, "mock:index:Teapot")
-
-// readReplaceOnChanges returns the inputs of the resource that have willReplaceOnChanges in the schema.
-func readReplaceOnChanges(schema, resourceType string) []resource.PropertyKey {
-	var spec struct {
-		Resources map[string]struct {
-			InputProperties map[string]struct {
-				WillReplaceOnChanges bool `json:"willReplaceOnChanges"`
-			} `json:"inputProperties"`
-		} `json:"resources"`
-	}
-	if err := json.Unmarshal([]byte(schema), &spec); err != nil {
-		panic(fmt.Sprintf("invalid mock schema: %v", err))
-	}
-	var keys []resource.PropertyKey
-	for name, property := range spec.Resources[resourceType].InputProperties {
-		if property.WillReplaceOnChanges {
-			keys = append(keys, resource.PropertyKey(name))
-		}
-	}
-	return keys
-}
+// replacePaths are the inputs that the fake API cannot change after create.
+var replacePaths = []string{"capacity", "lid.material"}
 
 // mockProvider is a well-behaved provider that keeps its objects in a map.
 type mockProvider struct {
@@ -144,13 +122,22 @@ func (m *mockProvider) Read(_ context.Context, req plugin.ReadRequest) (plugin.R
 }
 
 func (m *mockProvider) Diff(_ context.Context, req plugin.DiffRequest) (plugin.DiffResponse, error) {
-	changed := req.OldInputs.Diff(req.NewInputs).ChangedKeys()
+	inputDiff := req.OldInputs.Diff(req.NewInputs)
+	changed := inputDiff.ChangedKeys()
 	if len(changed) == 0 {
 		return plugin.DiffResult{Changes: plugin.DiffNone}, nil
 	}
 	result := plugin.DiffResult{Changes: plugin.DiffSome, ChangedKeys: changed}
-	for _, key := range changed {
-		if slices.Contains(replaceOnChanges, key) {
+	for changedPath := range plugin.NewDetailedDiffFromObjectDiff(inputDiff, true) {
+		if !slices.Contains(replacePaths, changedPath) {
+			continue
+		}
+		propertyPath, err := resource.ParsePropertyPath(changedPath)
+		if err != nil {
+			return plugin.DiffResult{}, err
+		}
+		key := resource.PropertyKey(propertyPath[0].(string))
+		if !slices.Contains(result.ReplaceKeys, key) {
 			result.ReplaceKeys = append(result.ReplaceKeys, key)
 		}
 	}

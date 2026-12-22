@@ -64,6 +64,16 @@ resources:
         room: kitchen
 `
 
+const teapotResizedProgram = `name: conformance
+runtime: yaml
+resources:
+  my-teapot:
+    type: mock:index:Teapot
+    properties:
+      color: green
+      capacity: 3
+`
+
 const teapotLidProgram = `name: conformance
 runtime: yaml
 resources:
@@ -75,6 +85,32 @@ resources:
       lid:
         material: steel
         shape: round
+`
+
+const teapotGlassLidProgram = `name: conformance
+runtime: yaml
+resources:
+  my-teapot:
+    type: mock:index:Teapot
+    properties:
+      color: green
+      capacity: 2
+      lid:
+        material: glass
+        shape: round
+`
+
+const teapotSquareLidProgram = `name: conformance
+runtime: yaml
+resources:
+  my-teapot:
+    type: mock:index:Teapot
+    properties:
+      color: green
+      capacity: 2
+      lid:
+        material: steel
+        shape: square
 `
 
 // mockWithInterceptors is the test provider, with the given gRPC methods replaced.
@@ -283,9 +319,22 @@ func TestAssertDelete(t *testing.T) {
 }
 
 func TestAssertUpdateReturnsNothingOnWorkingResource(t *testing.T) {
-	c := NewResourceTest([]byte(teapotProgram), "my-teapot", mockWithInterceptors(providers.ProviderInterceptors{}))
-
-	c.AssertUpdate([]byte(teapotRecoloredProgram))(t)
+	t.Run("Update", func(t *testing.T) {
+		c := NewResourceTest([]byte(teapotProgram), "my-teapot", mockWithInterceptors(providers.ProviderInterceptors{}))
+		c.AssertUpdate([]byte(teapotRecoloredProgram))(t)
+	})
+	t.Run("Replace", func(t *testing.T) {
+		c := NewResourceTest([]byte(teapotProgram), "my-teapot", mockWithInterceptors(providers.ProviderInterceptors{}))
+		c.AssertUpdate([]byte(teapotResizedProgram))(t)
+	})
+	t.Run("NestedUpdate", func(t *testing.T) {
+		c := NewResourceTest([]byte(teapotLidProgram), "my-teapot", mockWithInterceptors(providers.ProviderInterceptors{}))
+		c.AssertUpdate([]byte(teapotSquareLidProgram))(t)
+	})
+	t.Run("NestedReplace", func(t *testing.T) {
+		c := NewResourceTest([]byte(teapotLidProgram), "my-teapot", mockWithInterceptors(providers.ProviderInterceptors{}))
+		c.AssertUpdate([]byte(teapotGlassLidProgram))(t)
+	})
 }
 
 func TestAssertUpdate(t *testing.T) {
@@ -295,13 +344,28 @@ func TestAssertUpdate(t *testing.T) {
 		wantReport   string
 	}{
 		{
-			name: "PreviewShowsNoChange",
+			name: "ChangesAfterRefresh",
+			interceptors: providers.ProviderInterceptors{
+				// Read returns the color in the form that the API uses.
+				Read: func(ctx context.Context, in *pulumirpc.ReadRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.ReadResponse, error) {
+					resp, err := client.Read(ctx, in)
+					if err == nil && resp.GetId() != "" {
+						resp.Inputs.Fields["color"] = structpb.NewStringValue("GREEN")
+						resp.Properties.Fields["color"] = structpb.NewStringValue("GREEN")
+					}
+					return resp, err
+				},
+			},
+			wantReport: `after pulumi refresh, Diff reports changes to resource "my-teapot" for the same program`,
+		},
+		{
+			name: "ChangedProgramShowsNoChange",
 			interceptors: providers.ProviderInterceptors{
 				Diff: func(ctx context.Context, in *pulumirpc.DiffRequest, client pulumirpc.ResourceProviderClient) (*pulumirpc.DiffResponse, error) {
 					return &pulumirpc.DiffResponse{Changes: pulumirpc.DiffResponse_DIFF_NONE}, nil
 				},
 			},
-			wantReport: `expected resource "my-teapot" to change in preview diff of the changed program`,
+			wantReport: `Diff reports no change to resource "my-teapot" for the changed program`,
 		},
 		{
 			name: "PreviewChangesResource",
@@ -324,7 +388,7 @@ func TestAssertUpdate(t *testing.T) {
 					return nil, errors.New("update failed")
 				},
 			},
-			wantReport: "pulumi up of the changed program failed:",
+			wantReport: "The preview showed an update. If the API cannot change one of the changed inputs after create, Diff must return it as a replace.",
 		},
 		{
 			name: "RequiredOutputMissing",
