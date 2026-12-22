@@ -38,10 +38,12 @@ Scope: resource behavior only. The provider/engine contract is not tested here.
 
 This assertion needs an additional program that differs from the test's input program.
 
-- Operations it runs: `pulumi up` of the program. Then, with the changed program: `pulumi preview`, `pulumi refresh`, `pulumi up`, `pulumi preview`, and `pulumi refresh`.
+- `changedProgram` is the same program with one or more changed inputs.
+- Operations it runs: `pulumi up`, `pulumi refresh`, and `pulumi preview` of the program. Then, with the changed program: `pulumi preview`, `pulumi refresh`, `pulumi up`, `pulumi preview`, and `pulumi refresh`.
 - What it checks:
+  - After the refresh, the preview of the program shows no changes.
   - The preview of the changed program shows a change to the resource.
-  - The refresh after that preview shows no changes, because a preview must not change anything.
+  - The refresh after the preview of the changed program shows no changes, because a preview must not change anything.
   - `pulumi up` of the changed program succeeds.
   - If an input is set, and the schema lists it in `required`, it exists in the outputs.
   - Each secret input stays secret in the outputs.
