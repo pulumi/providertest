@@ -38,14 +38,26 @@ const mockSchema = `{
       "inputProperties": {
         "color": {"type": "string"},
         "capacity": {"type": "integer", "willReplaceOnChanges": true},
-        "labels": {"type": "object", "additionalProperties": {"type": "string"}}
+        "labels": {"type": "object", "additionalProperties": {"type": "string"}},
+        "lid": {"$ref": "#/types/mock:index:Lid"}
       },
       "properties": {
         "color": {"type": "string"},
         "capacity": {"type": "integer"},
-        "labels": {"type": "object", "additionalProperties": {"type": "string"}}
+        "labels": {"type": "object", "additionalProperties": {"type": "string"}},
+        "lid": {"$ref": "#/types/mock:index:Lid"}
       },
       "required": ["color", "capacity"]
+    }
+  },
+  "types": {
+    "mock:index:Lid": {
+      "type": "object",
+      "properties": {
+        "material": {"type": "string"},
+        "shape": {"type": "string"}
+      },
+      "required": ["material"]
     }
   }
 }`

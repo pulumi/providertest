@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/pulumi/providertest/internal/x/pulumi"
@@ -122,8 +121,7 @@ func (c *ResourceTest) checkState(t testingT, pt *pulumitest.PulumiTest) {
 
 	stateInputs := pulumi.DecodePropertyMap(stateResource.Inputs)
 	stateOutputs := pulumi.DecodePropertyMap(stateResource.Outputs)
-	var requiredOutputs []string
-	requiredOutputsLoaded := false
+	var providerSchema *packageSpec
 
 	// Compare Inputs with Outputs to catch missing fields and leaked secrets
 	diff := stateInputs.Diff(stateOutputs)
@@ -137,11 +135,11 @@ func (c *ResourceTest) checkState(t testingT, pt *pulumitest.PulumiTest) {
 
 		switch change.Kind {
 		case plugin.DiffDelete:
-			if !requiredOutputsLoaded {
-				requiredOutputs = c.requiredOutputs(t, pt, string(stateResource.Type))
-				requiredOutputsLoaded = true
+			if providerSchema == nil {
+				loaded := c.getSchema(t, pt)
+				providerSchema = &loaded
 			}
-			if !slices.Contains(requiredOutputs, path) {
+			if !providerSchema.isRequiredOutput(string(stateResource.Type), propertyPath) {
 				continue
 			}
 			t.Errorf("inputs set %s to %s, but required output %s does not exist after pulumi up", path, inputValue.RedactSecrets(), path)
@@ -154,31 +152,8 @@ func (c *ResourceTest) checkState(t testingT, pt *pulumitest.PulumiTest) {
 	}
 }
 
-// requiredOutputs returns the outputs that the provider's schema marks as required for the resource type.
-// Each name is in the form of a detailed diff path, so that a name such as foo-bar becomes ["foo-bar"].
-func (c *ResourceTest) requiredOutputs(t testingT, pt *pulumitest.PulumiTest, resourceType string) []string {
-	schema := c.getSchema(t, pt)
-	var spec struct {
-		Resources map[string]struct {
-			Required []string `json:"required"`
-		} `json:"resources"`
-	}
-	if err := json.Unmarshal([]byte(schema), &spec); err != nil {
-		t.Fatalf("could not parse the schema: %v", err)
-	}
-	resourceSpec, ok := spec.Resources[resourceType]
-	if !ok {
-		t.Fatalf("the schema has no resource type %s", resourceType)
-	}
-	var paths []string
-	for _, name := range resourceSpec.Required {
-		paths = append(paths, resource.PropertyPath{name}.String())
-	}
-	return paths
-}
-
 // getSchema starts the provider, calls GetSchema, and stops the provider.
-func (c *ResourceTest) getSchema(t testingT, pt *pulumitest.PulumiTest) string {
+func (c *ResourceTest) getSchema(t testingT, pt *pulumitest.PulumiTest) packageSpec {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -198,7 +173,12 @@ func (c *ResourceTest) getSchema(t testingT, pt *pulumitest.PulumiTest) string {
 	if err != nil {
 		t.Fatalf("GetSchema failed: %v", err)
 	}
-	return response.GetSchema()
+
+	var providerSchema packageSpec
+	if err := json.Unmarshal([]byte(response.GetSchema()), &providerSchema); err != nil {
+		t.Fatalf("could not parse the schema: %v", err)
+	}
+	return providerSchema
 }
 
 // AssertUpdate applies the program, then the changed program.
